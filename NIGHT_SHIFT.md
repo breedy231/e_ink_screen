@@ -25,6 +25,13 @@ sh -n kindle/*.sh                     # only if you touched a Kindle script
 Single test file: `cd server && node <name>.test.js` (plain node scripts, no
 test framework; they print pass/fail and exit non-zero on failure).
 
+CI (`.github/workflows/ci.yml`) runs `cd server && npm test` on every pull
+request: Linux, Node 20, time zone UTC, no Pillow, no secrets. The night
+clone runs on macOS in Chicago time. A test must pass on both, so never rely
+on the machine's time zone (check date logic with `TZ=UTC node <file>` as
+well). Nothing runs Python tests or `scripts/validate.sh`: a test that is
+not in the `test` script of `server/package.json` is not checked by anyone.
+
 **Network.** I read the 14 test files: none call the real internet. The
 service tests use fixtures (`server/fixtures/`), `mockData`/`useFixtures`, a
 local HTTP server on `127.0.0.1:<random port>` (horoscope, trmnl), or a dead
