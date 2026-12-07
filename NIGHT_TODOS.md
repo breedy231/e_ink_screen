@@ -1,2 +1,5 @@
 - scripts/prune-backups.py:38 an empty `BYOS_BACKUP_DIR=` (set but empty) makes `Path('')` resolve to the current directory, so a no-argument run would prune `.`; use `or` instead of the `os.environ.get` default.
 - scripts/prune-backups.py:94 a failed delete prints to stderr but the script still exits 0 (known; not pinned by prune-backups.test.js).
+- server/local-dashboard-server.js:300 `?minutes=0` gives 30 min (the `|| 30` runs before the clamp) while `?minutes=-5` gives 1 min; pinned as-is in local-dashboard-server.test.js.
+- server/local-dashboard-server.js:633 `/api/hold` marks the hold acknowledged for any caller, so a manual `curl /api/hold` makes `/api/hold/status` say `acked` before the Kindle has actually held its radio (deploy-kindle.sh would copy too early).
+- server/generate.js:55 `createServices()` creates the real `cache/*` directories on construction, so a test cannot build `LocalDashboardServer` without touching `cache/` (local-dashboard-server.test.js stubs `fs.mkdirSync` around the constructor).
