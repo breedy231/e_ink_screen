@@ -157,13 +157,12 @@ class CalendarService {
     /**
      * Format calendar data for dashboard display
      */
-    formatForDashboard(calendarData) {
+    formatForDashboard(calendarData, now = new Date()) {
         // If already formatted (mock data), return as-is
         if (calendarData.today) {
             return calendarData;
         }
 
-        const now = new Date();
         const DAY_MS = 24 * 60 * 60 * 1000;
 
         // Get day boundaries in local timezone
@@ -268,9 +267,9 @@ class CalendarService {
     /**
      * Get formatted calendar data for dashboard
      */
-    async getFormattedCalendar() {
+    async getFormattedCalendar(now = new Date()) {
         const data = await this.getCalendarData();
-        return this.formatForDashboard(data);
+        return this.formatForDashboard(data, now);
     }
 }
 
