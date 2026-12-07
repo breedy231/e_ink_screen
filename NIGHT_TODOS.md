@@ -1,0 +1,2 @@
+- scripts/prune-backups.py:38 an empty `BYOS_BACKUP_DIR=` (set but empty) makes `Path('')` resolve to the current directory, so a no-argument run would prune `.`; use `or` instead of the `os.environ.get` default.
+- scripts/prune-backups.py:94 a failed delete prints to stderr but the script still exits 0 (known; not pinned by prune-backups.test.js).
