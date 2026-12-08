@@ -14,7 +14,10 @@ Expects filenames in the format written by scripts/backup-byos-db.sh:
 Called at the end of backup-byos-db.sh. Safe to run standalone:
   python3 scripts/prune-backups.py [dir]   # default: ~/byos-backups
 
-Exit 0 on success; prints one line per pruned file to stdout.
+Prints one line per pruned file to stdout. Exit codes:
+  0  success (including "no such directory" and "nothing to prune")
+  1  one or more deletes failed (every other delete was still attempted)
+  2  refused to run: the directory resolved to the bare current directory
 """
 from __future__ import annotations
 
@@ -32,10 +35,22 @@ NAME_RE = re.compile(r"^byos-(\d{8})-(\d{6})\.sqlite$")
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) > 1:
-        backup_dir = Path(argv[1]).expanduser()
-    else:
-        backup_dir = Path(os.environ.get("BYOS_BACKUP_DIR", "~/byos-backups")).expanduser()
+    # Path("") is ".", so a blank value must never reach Path(): pruning
+    # wherever the script happened to be started would delete files from the
+    # wrong place. A blank argument counts as not given. A BYOS_BACKUP_DIR that
+    # is set but blank is refused rather than defaulted (conservative; deletes
+    # nothing). Whether it should default instead is an open question.
+    raw = argv[1] if len(argv) > 1 else ""
+    if not raw.strip():
+        if "BYOS_BACKUP_DIR" in os.environ:
+            raw = os.environ["BYOS_BACKUP_DIR"]
+        else:
+            raw = "~/byos-backups"
+    backup_dir = Path(raw).expanduser()
+
+    if not raw.strip() or str(backup_dir) == ".":  # Path("./") also normalises to "."
+        print("[prune-backups] refusing to prune the current directory", file=sys.stderr)
+        return 2
 
     if not backup_dir.is_dir():
         print(f"[prune-backups] no such directory: {backup_dir}", file=sys.stderr)
@@ -81,19 +96,19 @@ def main(argv: list[str]) -> int:
 
     # Only touches files matching NAME_RE, so anything a human drops in this
     # directory (a hand-labelled snapshot, a .corrupt file) is never removed.
-    pruned = 0
+    failed = 0
     for _, name in items:
         if name in keep:
             continue
         path = backup_dir / name
         try:
             path.unlink()
-            pruned += 1
             print(f"[prune-backups] pruned {name}")
         except OSError as e:
+            failed += 1
             print(f"[prune-backups] failed to remove {name}: {e}", file=sys.stderr)
 
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

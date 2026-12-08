@@ -73,3 +73,13 @@ prune is visible.
 - On completion: delete the first two lines of `NIGHT_TODOS.md` that begin
   `- scripts/prune-backups.py:38` and `- scripts/prune-backups.py:94`.
 - Move this file to `Specs/done/`.
+
+## Open question (night shift 2026-12-08)
+
+The spec contradicts itself for a set-but-empty `BYOS_BACKUP_DIR` with no
+argument: Tests 1/2 want exit 2 "refusing", while the Scope bullet and the
+`~/byos-backups` default test want it treated as unset. Implemented: refuse
+(exit 2); unset still defaults. If you want empty-means-default instead,
+change `main()` and replace Test 8's env cases (`server/prune-backups.test.js`)
+with the HOME-temp-dir default case. The `:38` NIGHT_TODOS line is kept until
+this is answered; the `:94` line (exit code) is done.
