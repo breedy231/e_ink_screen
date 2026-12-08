@@ -154,6 +154,27 @@ class CalendarService {
         }
     }
 
+    /** "YYYY-MM-DD" of an instant as seen on the wall clock in this.timezone. */
+    dateKeyInTimezone(date) {
+        const parts = new Intl.DateTimeFormat('en-US', {
+            timeZone: this.timezone, year: 'numeric', month: '2-digit', day: '2-digit'
+        }).formatToParts(date);
+        const get = (type) => parts.find((p) => p.type === type).value;
+        return `${get('year')}-${get('month')}-${get('day')}`;
+    }
+
+    /** "YYYY-MM-DD" from the process-local calendar fields (for date-only values). */
+    localDateKey(date) {
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+    }
+
+    /** Pure calendar arithmetic on a date key; no time zone or DST involved. */
+    addDaysToKey(key, days) {
+        const [y, m, d] = key.split('-').map(Number);
+        return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+    }
+
     /**
      * Format calendar data for dashboard display
      */
@@ -163,14 +184,12 @@ class CalendarService {
             return calendarData;
         }
 
-        const DAY_MS = 24 * 60 * 60 * 1000;
-
-        // Get day boundaries in local timezone
-        const localNow = new Date(now.toLocaleString('en-US', { timeZone: this.timezone }));
-        const todayStart = new Date(localNow.getFullYear(), localNow.getMonth(), localNow.getDate());
-        const tomorrowStart = new Date(todayStart.getTime() + DAY_MS);
-        const dayAfterTomorrow = new Date(tomorrowStart.getTime() + DAY_MS);
-        const upcomingEnd = new Date(todayStart.getTime() + 7 * DAY_MS); // 7 days out
+        // Buckets are Chicago calendar dates ("YYYY-MM-DD" keys), never
+        // millisecond offsets, so 23- and 25-hour DST days still bucket right.
+        const todayKey = this.dateKeyInTimezone(now);
+        const tomorrowKey = this.addDaysToKey(todayKey, 1);
+        const dayAfterKey = this.addDaysToKey(todayKey, 2);
+        const upcomingEndKey = this.addDaysToKey(todayKey, 7); // exclusive
 
         const todayEvents = [];
         const tomorrowEvents = [];
@@ -179,34 +198,41 @@ class CalendarService {
         for (const event of calendarData.events) {
             const start = new Date(event.start);
             const end = new Date(event.end);
+            if (Number.isNaN(start.getTime())) continue; // unparseable start: skip, as before
 
-            // Convert to local time for comparison
-            const localStart = new Date(start.toLocaleString('en-US', { timeZone: this.timezone }));
-            const localEnd = new Date(end.toLocaleString('en-US', { timeZone: this.timezone }));
+            if (event.allDay) {
+                // Date-only values are local midnight of the PROCESS time zone
+                // (that is how node-ical builds them), so read the date back
+                // with the process-local getters. End is exclusive.
+                const startKey = this.localDateKey(start);
+                let endKey = this.localDateKey(end);
+                if (endKey <= startKey) endKey = this.addDaysToKey(startKey, 1);
+                const covers = (key) => startKey <= key && key < endKey;
 
-            // Today's events (not yet ended)
-            if (localStart < tomorrowStart && localEnd > localNow && localStart >= todayStart) {
+                // All-day events are listed for all of their day (never "over").
+                if (covers(todayKey)) {
+                    todayEvents.push(this.formatEvent(event, start));
+                }
+                if (covers(tomorrowKey)) {
+                    tomorrowEvents.push(this.formatEvent(event, start));
+                }
+                if (startKey < upcomingEndKey && endKey > dayAfterKey) {
+                    upcomingEvents.push(this.formatEvent(event, start, true));
+                }
+                continue;
+            }
+
+            const startKey = this.dateKeyInTimezone(start);
+
+            // Today's events (not yet ended; one that started earlier stays out)
+            if (startKey === todayKey && end > now) {
                 todayEvents.push(this.formatEvent(event, start));
             }
-            // All-day events that span today
-            else if (event.allDay && start <= todayStart && end > todayStart && localEnd > localNow) {
-                todayEvents.push(this.formatEvent(event, start));
-            }
-
-            // Tomorrow's events
-            if (localStart >= tomorrowStart && localStart < dayAfterTomorrow) {
+            if (startKey === tomorrowKey) {
                 tomorrowEvents.push(this.formatEvent(event, start));
             }
-            // All-day events that span tomorrow
-            else if (event.allDay && start <= tomorrowStart && end > tomorrowStart) {
-                tomorrowEvents.push(this.formatEvent(event, start));
-            }
-
-            // Upcoming events (day after tomorrow through end of window)
-            if (localStart >= dayAfterTomorrow && localStart < upcomingEnd) {
-                upcomingEvents.push(this.formatEvent(event, start, true));
-            }
-            else if (event.allDay && start <= dayAfterTomorrow && end > dayAfterTomorrow && localStart < upcomingEnd) {
+            // Upcoming: day after tomorrow through the end of the 7-day window
+            if (startKey >= dayAfterKey && startKey < upcomingEndKey) {
                 upcomingEvents.push(this.formatEvent(event, start, true));
             }
         }
@@ -232,11 +258,17 @@ class CalendarService {
     }
 
     formatEvent(event, start, includeDate = false) {
-        const dateLabel = includeDate ? start.toLocaleDateString('en-US', {
+        // A date-only event's date is its process-local calendar date, so label
+        // it from that date (in UTC, to avoid shifting it) instead of converting
+        // the midnight instant to Chicago, which can land on the day before.
+        const labelDate = event.allDay
+            ? new Date(Date.UTC(start.getFullYear(), start.getMonth(), start.getDate()))
+            : start;
+        const dateLabel = includeDate ? labelDate.toLocaleDateString('en-US', {
             weekday: 'short',
             month: 'short',
             day: 'numeric',
-            timeZone: this.timezone
+            timeZone: event.allDay ? 'UTC' : this.timezone
         }) : null;
 
         if (event.allDay) {

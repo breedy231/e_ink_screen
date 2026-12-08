@@ -3,8 +3,8 @@
 /**
  * Tests for CalendarService day bucketing (timed events) and its fallback
  * chain. Every case passes an explicit time zone and a fixed `now`, so the
- * result does not depend on the machine's clock or TZ. All-day events are
- * deliberately not covered here (see NIGHT_TODOS.md).
+ * result does not depend on the machine's clock or TZ. All-day cases build
+ * local-midnight Dates like node-ical does; run under several TZ values.
  * Run with: node calendar-service.test.js (from server/)
  */
 
@@ -200,6 +200,126 @@ async function main() {
         none.fetchCalendarData = async () => { throw new Error('network down'); };
         const fallback = await quietly(() => none.getCalendarData());
         assertEquals(fallback._source, 'mock', 'fetch fails with no cache: mock (pinned as is)');
+    }
+
+    // ---- Chicago calendar days, DST change days, all-day events ----
+    const where = (out, name) => ['today', 'tomorrow', 'upcoming'].filter((k) => names(out[k]).includes(name));
+    const placed = (out, name) => where(out, name).join('+') || 'none';
+    const hoursLater = (iso, h) => new Date(new Date(iso).getTime() + h * 3600 * 1000).toISOString();
+    const timed = (name, startIso, hours = 1) => ev(name, startIso, hoursLater(startIso, hours));
+    const dayEv = (name, y, m, d, endY, endM, endD) => ({
+        summary: name,
+        // Local midnight of the TEST PROCESS, exactly what node-ical emits for DATE values.
+        start: new Date(y, m - 1, d).toISOString(),
+        end: new Date(endY, endM - 1, endD).toISOString(),
+        allDay: true
+    });
+
+    console.log('\nTest 7: fall-back day (Sun Nov 1 2026 has 25 hours), now = 10:00 am CST');
+    {
+        const service = makeService();
+        const now = new Date('2026-11-01T16:00:00Z');
+        const out = service.formatForDashboard(input([
+            timed('late today', '2026-11-02T05:30:00Z'),               // Sun Nov 1 11:30 pm CST
+            timed('after midnight', '2026-11-02T06:30:00Z'),           // Mon Nov 2 12:30 am CST
+            timed('ended early today', '2026-11-01T06:30:00Z'),        // Sun Nov 1 1:30 am CDT
+            timed('seven days out', '2026-11-08T06:30:00Z'),           // Sun Nov 8 12:30 am CST
+            timed('last upcoming slot', '2026-11-08T05:30:00Z')        // Sat Nov 7 11:30 pm CST
+        ]), now);
+        assertEquals(placed(out, 'late today'), 'today', '11:30 pm on the 25-hour day is today');
+        assertEquals(placed(out, 'after midnight'), 'tomorrow', '12:30 am the next day is tomorrow');
+        assertEquals(placed(out, 'ended early today'), 'none', 'event already over is in no list');
+        assertEquals(placed(out, 'seven days out'), 'none', 'the 7-day edge is midnight of the 8th calendar day');
+        assertEquals(placed(out, 'last upcoming slot'), 'upcoming', 'the last slot before the edge is upcoming');
+    }
+
+    console.log('\nTest 8: night before the fall-back day, now = Sat Oct 31 11:00 pm CDT');
+    {
+        const service = makeService();
+        const out = service.formatForDashboard(input([
+            timed('early sunday', '2026-11-01T05:30:00Z'),             // Sun Nov 1 12:30 am CDT
+            timed('monday', '2026-11-02T06:30:00Z')                    // Mon Nov 2 12:30 am CST
+        ]), new Date('2026-11-01T04:00:00Z'));
+        assertEquals(placed(out, 'early sunday'), 'tomorrow', '12:30 am Sunday is tomorrow');
+        assertEquals(placed(out, 'monday'), 'upcoming', 'Monday 12:30 am is the day after tomorrow');
+    }
+
+    console.log('\nTest 9: spring-forward day (Sun Mar 14 2027 has 23 hours), now = 10:00 am CDT');
+    {
+        const service = makeService();
+        const now = new Date('2027-03-14T15:00:00Z');
+        const out = service.formatForDashboard(input([
+            timed('after midnight', '2027-03-15T05:30:00Z'),           // Mon Mar 15 12:30 am CDT
+            timed('late today', '2027-03-15T04:30:00Z'),               // Sun Mar 14 11:30 pm CDT
+            timed('seven days out', '2027-03-21T05:30:00Z'),           // Sun Mar 21 12:30 am CDT
+            timed('last upcoming slot', '2027-03-21T04:30:00Z')        // Sat Mar 20 11:30 pm CDT
+        ]), now);
+        assertEquals(placed(out, 'after midnight'), 'tomorrow', '12:30 am the next day is tomorrow');
+        assertEquals(placed(out, 'late today'), 'today', '11:30 pm on the 23-hour day is today');
+        assertEquals(placed(out, 'seven days out'), 'none', '7 days out is in no list');
+        assertEquals(placed(out, 'last upcoming slot'), 'upcoming', 'the last slot before the edge is upcoming');
+    }
+
+    console.log('\nTest 10: still-running event that started before today stays out of Today');
+    {
+        const service = makeService();
+        const out = service.formatForDashboard(input([
+            timed('overnight', '2026-10-15T23:00:00-05:00', 6)         // Thu 11 pm to Fri 5 am
+        ]), new Date('2026-10-16T08:00:00Z'));                          // Fri 3:00 am CDT
+        assertEquals(placed(out, 'overnight'), 'none', 'started yesterday, so not listed (intentional, pinned from before)');
+    }
+
+    console.log('\nTest 11: all-day (date-only) events do not depend on the process time zone (TZ=' +
+        (process.env.TZ || 'unset') + ')');
+    {
+        const service = makeService();
+        const nov = new Date('2026-11-01T16:00:00Z');
+        const out = service.formatForDashboard(input([
+            dayEv('today only', 2026, 11, 1, 2026, 11, 2),
+            dayEv('tomorrow only', 2026, 11, 2, 2026, 11, 3),
+            dayEv('three days', 2026, 10, 31, 2026, 11, 3),
+            dayEv('later', 2026, 11, 3, 2026, 11, 4),
+            dayEv('ended yesterday', 2026, 10, 31, 2026, 11, 1),
+            dayEv('seven days out', 2026, 11, 8, 2026, 11, 9),
+            dayEv('last upcoming day', 2026, 11, 7, 2026, 11, 8),
+            dayEv('week long', 2026, 11, 4, 2026, 11, 20),
+            { summary: 'bad end', start: new Date(2026, 10, 1).toISOString(), end: new Date(2026, 10, 1).toISOString(), allDay: true }
+        ]), nov);
+        assertEquals(placed(out, 'today only'), 'today', 'one-day event on Nov 1 is today only');
+        assertEquals(placed(out, 'tomorrow only'), 'tomorrow', 'one-day event on Nov 2 is tomorrow only');
+        assertEquals(placed(out, 'three days'), 'today+tomorrow', 'Oct 31 to Nov 3 is today and tomorrow, not upcoming');
+        assertEquals(placed(out, 'later'), 'upcoming', 'Nov 3 is upcoming');
+        assertEquals(placed(out, 'ended yesterday'), 'none', 'event that ended the day before is in no list');
+        assertEquals(placed(out, 'seven days out'), 'none', 'Nov 8 is outside the window');
+        assertEquals(placed(out, 'last upcoming day'), 'upcoming', 'Nov 7 is the last upcoming day');
+        assertEquals(placed(out, 'week long'), 'upcoming', 'a multi-day event inside the window is upcoming');
+        assertEquals(placed(out, 'bad end'), 'today', 'end not after start counts as one day');
+        assertEquals(out.today.find((e) => e.name === 'today only').time, 'All day', 'today label is All day');
+        assertEquals(out.upcoming.find((e) => e.name === 'later').time, 'Tue, Nov 3', 'upcoming label is the event date');
+        check(out.today.filter((e) => e.name === 'three days').length === 1 &&
+            out.tomorrow.filter((e) => e.name === 'three days').length === 1, 'listed once per list');
+        check(out.today.every((e) => !('_sortTime' in e)), '_sortTime is not in the output');
+    }
+
+    console.log('\nTest 12: all-day events across the March DST change');
+    {
+        const service = makeService();
+        const out = service.formatForDashboard(input([
+            dayEv('today only', 2027, 3, 14, 2027, 3, 15),
+            dayEv('tomorrow only', 2027, 3, 15, 2027, 3, 16)
+        ]), new Date('2027-03-14T15:00:00Z'));
+        assertEquals(placed(out, 'today only'), 'today', 'Mar 14 all-day is today only');
+        assertEquals(placed(out, 'tomorrow only'), 'tomorrow', 'Mar 15 all-day is tomorrow only');
+    }
+
+    console.log('\nTest 13: all-day sorts before timed events in a list');
+    {
+        const service = makeService();
+        const out = service.formatForDashboard(input([
+            timed('timed', '2026-11-01T18:00:00Z'),
+            dayEv('allday', 2026, 11, 1, 2026, 11, 2)
+        ]), new Date('2026-11-01T16:00:00Z'));
+        check(names(out.today).join('|') === 'allday|timed', 'all-day first', names(out.today).join('|'));
     }
 }
 

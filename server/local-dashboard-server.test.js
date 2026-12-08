@@ -108,7 +108,13 @@ async function main() {
         const cases = [
             ['/hold', '30 min', 'default is 30'],
             ['/hold?minutes=500', '120 min', 'capped at 120'],
-            ['/hold?minutes=0', '30 min', '0 falls back to 30'],
+            ['/hold?minutes=', '30 min', 'empty falls back to 30'],
+            ['/hold?minutes=0', '1 min', '0 is raised to 1'],
+            ['/hold?minutes=-0', '1 min', '-0 is raised to 1'],
+            ['/hold?minutes=1.9', '1 min', 'fractions round down'],
+            ['/hold?minutes=Infinity', '120 min', 'Infinity is capped at 120'],
+            ['/hold?minutes=120', '120 min', '120 is kept'],
+            ['/hold?minutes=1', '1 min', '1 is kept'],
             ['/hold?minutes=abc', '30 min', 'non-numeric falls back to 30'],
             ['/hold?minutes=-5', '1 min', 'negative is raised to 1'],
             ['/hold?minutes=45', '45 min', 'in-range value is kept']

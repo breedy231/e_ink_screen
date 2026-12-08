@@ -297,7 +297,11 @@ class LocalDashboardServer {
      * deploy-kindle.sh calls this itself.
      */
     handleWifiHold(req, res, parsedUrl) {
-        const minutes = Math.min(Math.max(Number(parsedUrl.searchParams.get('minutes')) || 30, 1), 120);
+        // Missing, empty or non-numeric -> 30. Any number is clamped to [1, 120]
+        // (0 and negatives become 1), then rounded down to whole minutes.
+        const raw = parsedUrl.searchParams.get('minutes');
+        const requested = raw === null || raw.trim() === '' ? NaN : Number(raw);
+        const minutes = Number.isNaN(requested) ? 30 : Math.floor(Math.min(Math.max(requested, 1), 120));
         // Extending an already-acknowledged hold stays acknowledged
         if (Date.now() >= this.wifiHoldUntil || this.wifiHoldAckAt < this.wifiHoldSetAt) {
             this.wifiHoldSetAt = Date.now();

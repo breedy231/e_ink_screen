@@ -1,8 +1,8 @@
 - scripts/prune-backups.py:38 an empty `BYOS_BACKUP_DIR=` (set but empty) makes `Path('')` resolve to the current directory, so a no-argument run would prune `.`; use `or` instead of the `os.environ.get` default.
-- scripts/prune-backups.py:94 a failed delete prints to stderr but the script still exits 0 (known; not pinned by prune-backups.test.js).
-- server/local-dashboard-server.js:300 `?minutes=0` gives 30 min (the `|| 30` runs before the clamp) while `?minutes=-5` gives 1 min; pinned as-is in local-dashboard-server.test.js.
 - server/local-dashboard-server.js:633 `/api/hold` marks the hold acknowledged for any caller, so a manual `curl /api/hold` makes `/api/hold/status` say `acked` before the Kindle has actually held its radio (deploy-kindle.sh would copy too early).
 - server/generate.js:55 `createServices()` creates the real `cache/*` directories on construction, so a test cannot build `LocalDashboardServer` without touching `cache/` (local-dashboard-server.test.js stubs `fs.mkdirSync` around the constructor).
-- server/calendar-service.js:192 all-day events mix real instants (`start`/`end`) with `todayStart`/`tomorrowStart` (Chicago wall-clock rebuilt in the process TZ); a date-only event (local-midnight DATE, as node-ical emits) can land in both Today and Tomorrow when the server TZ is not Chicago. Not tested in calendar-service.test.js.
-- server/calendar-service.js:176 `tomorrowStart`/`dayAfterTomorrow`/`upcomingEnd` add fixed 24h (`DAY_MS`), so on a DST change day (e.g. Sun 2026-11-01, Chicago) an 11:30 pm event can land in Tomorrow and the 7-day edge is an hour off; no DST case is in calendar-service.test.js.
 - server/trmnl-service.test.js:151 the slow-render case failed once in a reviewer's full `npm test` run ("Cannot read properties of null (reading 'source')") and passed standalone for me; possible timing flake.
+
+- scripts/backup-byos-db.sh:23 `${BYOS_BACKUP_DIR:-...}` passes a whitespace-only or `.` value through; `mkdir -p` makes a stray dir and prune-backups.py now refuses (exit 2). Also line 74: prune exit 1/2 now fails the whole job under `set -e` although the snapshot was written.
+
+- server/calendar-service.js:95 all-day events are cached as ISO instants of local midnight in the writer's process TZ and read back with process-local getters; if the cache is copied from another TZ or the Pi TZ changes, all-day events shift a day. Safer: store a YYYY-MM-DD key at fetch time.

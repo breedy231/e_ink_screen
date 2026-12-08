@@ -323,5 +323,104 @@ withDir((dir) => {
     check(list(dir).length >= 24, 'at least the 24 newest remain');
 });
 
+// ---- directory resolution and exit codes ----------------------------------
+// Each case runs with the temp dir as the child's cwd, so a regression can
+// only ever hurt the temp dir.
+
+function runIn(cwd, args, env) {
+    const childEnv = { ...process.env, ...env };
+    if (!env || !('BYOS_BACKUP_DIR' in env)) delete childEnv.BYOS_BACKUP_DIR;
+    return spawnSync('python3', [SCRIPT, ...args], { encoding: 'utf8', env: childEnv, cwd });
+}
+
+function fortySnapshots() {
+    const start = Date.UTC(2026, 9, 1, 0, 0, 0);
+    const names = [];
+    for (let i = 0; i < 40; i++) names.push(nameFromMs(start + i * HOUR));
+    return names.sort();
+}
+
+console.log('\nTest 8: empty or blank BYOS_BACKUP_DIR must not prune the current directory');
+for (const [label, value] of [['empty', ''], ['whitespace-only', '   ']]) {
+    withDir((dir) => {
+        const names = fortySnapshots();
+        touch(dir, names);
+        const r = runIn(dir, [], { BYOS_BACKUP_DIR: value });
+        check(r.status === 2, `${label}: exit code 2`, `status ${r.status}`);
+        check(r.stderr.startsWith('[prune-backups] refusing'), `${label}: stderr starts with refusing`, r.stderr);
+        check(r.stderr.split('\n').filter(Boolean).length === 1, `${label}: exactly one stderr line`, r.stderr);
+        check(r.stdout === '', `${label}: nothing pruned`, r.stdout);
+        sameList(list(dir), names, `${label}: all 40 files still present`);
+    });
+}
+
+console.log('\nTest 9: explicit "." or empty argument');
+withDir((dir) => {
+    const names = fortySnapshots();
+    touch(dir, names);
+    for (const arg of ['.', './']) {
+        const r = runIn(dir, [arg]);
+        check(r.status === 2, `argument ${JSON.stringify(arg)}: exit code 2`, `status ${r.status}`);
+        check(r.stderr.includes('refusing'), `argument ${JSON.stringify(arg)}: refuses`, r.stderr);
+        sameList(list(dir), names, `argument ${JSON.stringify(arg)}: all 40 files still present`);
+    }
+});
+withDir((cwd) => {
+    withDir((envDir) => {
+        const cwdNames = fortySnapshots();
+        touch(cwd, cwdNames);
+        touch(envDir, fortySnapshots());
+        const r = runIn(cwd, [''], { BYOS_BACKUP_DIR: envDir });
+        check(r.status === 0, 'empty argument falls through to BYOS_BACKUP_DIR: exit 0', `status ${r.status}`);
+        check(list(envDir).length < 40, 'the env dir was pruned', `${list(envDir).length} remain`);
+        sameList(list(cwd), cwdNames, 'the cwd was not touched');
+    });
+});
+
+console.log('\nTest 10: a relative path other than the bare current directory still works');
+withDir((cwd) => {
+    const snaps = path.join(cwd, 'snaps');
+    fs.mkdirSync(snaps);
+    touch(snaps, fortySnapshots());
+    const r = runIn(cwd, ['./snaps']);
+    check(r.status === 0, 'exit code 0', `status ${r.status}`);
+    check(list(snaps).length < 40, './snaps was pruned', `${list(snaps).length} remain`);
+});
+
+// The spec also asked for an empty BYOS_BACKUP_DIR to fall to this default,
+// which contradicts its own Test 8 (same input, exit 2). Only "unset" is
+// pinned here until that is answered (NEEDS INPUT in the night report).
+console.log('\nTest 11: unset BYOS_BACKUP_DIR falls to ~/byos-backups');
+for (const [label, env] of [['unset', {}]]) {
+    withDir((home) => {
+        const r = runIn(home, [], { ...env, HOME: home });
+        check(r.status === 0, `${label}: exit code 0`, `status ${r.status}`);
+        check(r.stderr.includes('no such directory') && r.stderr.includes(path.join(home, 'byos-backups')),
+            `${label}: reports the missing default directory`, r.stderr);
+        check(!fs.existsSync(path.join(home, 'byos-backups')), `${label}: nothing created`);
+    });
+}
+
+console.log('\nTest 12: a failed delete is reported and exits 1, other deletes still happen');
+withDir((dir) => {
+    const stuck = 'byos-20260101-000000.sqlite';
+    const names = fortySnapshots();
+    touch(dir, names);
+    // A later file the same day keeps the daily/weekly rules from saving the
+    // stuck entry, so the script really does try to delete it.
+    fs.writeFileSync(path.join(dir, 'byos-20260101-120000.sqlite'), '');
+    // A non-empty directory with a matching name: unlink() raises on it.
+    fs.mkdirSync(path.join(dir, stuck));
+    fs.writeFileSync(path.join(dir, stuck, 'keep.txt'), 'x');
+    const r = runIn(dir, [dir]);
+    check(r.status === 1, 'exit code 1', `status ${r.status}`);
+    check(r.stderr.includes(`failed to remove ${stuck}`), 'stderr names the file that failed', r.stderr);
+    check(fs.existsSync(path.join(dir, stuck, 'keep.txt')), 'the undeletable entry is untouched');
+    const remaining = list(dir).filter((n) => n !== stuck && n !== 'byos-20260101-120000.sqlite');
+    check(remaining.length < 40, 'other prunable files were still removed', `${remaining.length} remain`);
+    check(r.stdout.split('\n').filter(Boolean).length === 40 - remaining.length,
+        'one pruned line per file actually removed', r.stdout);
+});
+
 console.log(`\n${testsPassed} passed, ${testsFailed} failed`);
 process.exit(testsFailed > 0 ? 1 : 0);
