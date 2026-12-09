@@ -159,7 +159,7 @@ Pi  POST /api/steps  (bearer STEPS_INGEST_TOKEN) → cache/steps.json (30 days)
 
 ### The part that decides against (b): the Pi is LAN-only
 
-- A push to `192.168.50.163` only lands while the phone is **on home Wi-Fi**.
+- A push to `<PI_LAN_IP>` only lands while the phone is **on home Wi-Fi**.
 - Away all day means no updates until you're home. HAE's "Since Last Sync"
   back-fills then, but the tile is stale all day.
 - The alternatives are Tailscale on the phone plus the Pi, which is unverified
@@ -268,7 +268,7 @@ are where it fits. It needs `quadrant.liquid` before it goes into any mashup.
    - `./scripts/validate.sh`.
    - No new npm dependencies, so review F4 isn't triggered.
 4. Run `./deploy-to-pi.sh`, then
-   `curl -s http://192.168.50.163:3000/api/steps | jq '.source, .today, .stale'`.
+   `curl -s http://<PI_LAN_IP>:3000/api/steps | jq '.source, .today, .stale'`.
    Expect `"fitlocal"`, not `"fixture"`.
 5. **Create and import the recipe.**
    - `POST /api/plugin_settings`, then add the `id:` to `settings.yml`, then
@@ -283,7 +283,7 @@ are where it fits. It needs `quadrant.liquid` before it goes into any mashup.
    - Add `STEPS_INGEST_TOKEN` to the Pi's `.env` (generate it with
      `openssl rand -hex 24`), then `sudo systemctl restart kindle-dashboard`.
    - Configure the iOS sender to POST to
-     `http://192.168.50.163:3000/api/steps` with the bearer header.
+     `http://<PI_LAN_IP>:3000/api/steps` with the bearer header.
    - For HAE: Time Grouping = Day, metrics = `step_count` only, range "Since
      Last Sync". Keep the token in the app, not in a synced note.
    - Check with `jq .` on `cache/steps.json` on the Pi after the first run,

@@ -8,7 +8,9 @@ set -e
 PROJECT_ROOT="$(cd "$(dirname "$0")" && pwd)"
 SERVER_DIR="$PROJECT_ROOT/server"
 TEST_ENV="$PROJECT_ROOT/test_env"
-KINDLE_IP="${KINDLE_IP:-192.168.50.104}"
+. "$PROJECT_ROOT/scripts/lib/network-env.sh"
+load_network_env "$PROJECT_ROOT"
+KINDLE_IP="${KINDLE_IP:-}"
 KINDLE_USER="${KINDLE_USER:-root}"
 # Never hardcode the password — export KINDLE_PASSWORD before running (only needed for --deploy)
 KINDLE_PASSWORD="${KINDLE_PASSWORD:-}"
@@ -90,6 +92,10 @@ optimize_dashboard() {
 
 # Fail loudly if the Kindle password isn't provided via environment
 require_kindle_password() {
+    if [[ -z "$KINDLE_IP" ]]; then
+        log_error "KINDLE_IP is not set. Copy network.example.env to network.local.env and fill it in (or export KINDLE_IP)."
+        exit 1
+    fi
     if [[ -z "$KINDLE_PASSWORD" ]]; then
         log_error "KINDLE_PASSWORD is not set. Export it before using --deploy:"
         log_error "  export KINDLE_PASSWORD='...'"

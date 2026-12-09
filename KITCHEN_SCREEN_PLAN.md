@@ -209,7 +209,7 @@ Design C's *delivery* (jailbroken client, live, permanent charger) with Design
 A's *render layer* (HTML → PNG, portrait, full panel resolution). Not TRMNL.
 
 ```
-  Mac (always-on, 192.168.50.204)
+  Mac (always-on, <MAC_LAN_IP>)
     ├── daily-briefing.py  --json  ──┐
     ├── rss-digest last_digest.json ─┤
     ├── Pi /api/agenda (calendar+todo)┤──►  paper-render (HTML+CSS → PNG)

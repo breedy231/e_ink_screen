@@ -53,7 +53,7 @@ secret-pattern gate in `scripts/validate.sh` prevents reintroduction.
    CLI flags. Both fixed (renamed variable; CLI > config > default).
 4. `[ "$url" = *"?"* ]` never matches in POSIX sh — `--force` produced
    malformed `?grid=true?t=...` URLs. Replaced with the `case` idiom.
-5. A missing config fell back to `192.168.1.100` — a subnet from two network
+5. A missing config fell back to `<STALE_FALLBACK_IP>` — a subnet from two network
    generations ago — silently fetching from a dead IP. Now a loud fatal.
 6. Scripts gated on `-x` and were committed mode 644 — but `/mnt/us` is
    vfat, where exec bits don't survive anyway. A fresh deploy silently
@@ -176,7 +176,7 @@ That predicted file count is the acceptance test for this refactor.
    (`ss -tlnp | grep 3000`). The new default is `0.0.0.0`; if the current
    working unit differs, set `HOST` in `.env` accordingly.
 4. Deploy: `./deploy-to-pi.sh`, then `npm install` runs via the deploy
-   script; verify with `curl http://192.168.50.163:3000/health`.
+   script; verify with `curl http://<PI_LAN_IP>:3000/health`.
 5. Deploy Kindle scripts: `KINDLE_PASSWORD=... ./deploy-kindle.sh --restart`;
    verify `/etc/upstart/dashboard.conf` execs `sh /mnt/us/dashboard/on-boot.sh`;
    reboot-test the Kindle.

@@ -53,18 +53,18 @@ kindle() {
   sshpass -p "$KINDLE_PASSWORD" ssh \
     -o PreferredAuthentications=password -o PubkeyAuthentication=no \
     -o StrictHostKeyChecking=no \
-    root@192.168.50.104 "$@"
+    root@<KINDLE_IP> "$@"
 }
 ```
 
 Notes:
 
 - The Kindle does **not** answer ICMP. `ping` failing means nothing; test with
-  `nc -z 192.168.50.104 22` instead.
+  `nc -z <KINDLE_IP> 22` instead.
 - Pi key auth is **not** reliably set up (`Permission denied (publickey,password)`
   from at least one dev machine, with an empty ssh-agent). Only §2a needs the
   Pi, and the `/health` check there is plain HTTP. Route through the Pi as a
-  jump host (`-o ProxyJump=pi@192.168.50.163`) only if direct SSH ever fails.
+  jump host (`-o ProxyJump=pi@<PI_LAN_IP>`) only if direct SSH ever fails.
 - `/sbin` is not on the device's `PATH` (`PATH=/usr/bin:/bin`) — call
   privileged binaries by full path, e.g. `/sbin/reboot`.
 
@@ -73,9 +73,9 @@ Notes:
 ### 2a. Pi server side
 
 ```bash
-curl -s http://192.168.50.163:3000/health          # expect status: healthy
-ssh pi@192.168.50.163 'systemctl status kindle-dashboard --no-pager | head -12'
-ssh pi@192.168.50.163 'journalctl -u kindle-dashboard -n 30 --no-pager'
+curl -s http://<PI_LAN_IP>:3000/health          # expect status: healthy
+ssh pi@<PI_LAN_IP> 'systemctl status kindle-dashboard --no-pager | head -12'
+ssh pi@<PI_LAN_IP> 'journalctl -u kindle-dashboard -n 30 --no-pager'
 ```
 
 If the server is down, fix that first (`sudo systemctl restart

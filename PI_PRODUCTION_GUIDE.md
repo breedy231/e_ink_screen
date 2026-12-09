@@ -5,8 +5,8 @@
 
 ## System Overview
 
-- **Pi Server**: 192.168.50.163:3000
-- **Kindle Device**: 192.168.50.104
+- **Pi Server**: <PI_LAN_IP>:3000
+- **Kindle Device**: <KINDLE_IP>
 - **Update Frequency**: Every 15 minutes, 7am-10pm Central (dashboard-loop.sh)
 - **Service**: `kindle-dashboard.service` (systemd)
 
@@ -18,7 +18,7 @@
 
 ```bash
 # SSH to Pi
-ssh pi@192.168.50.163
+ssh pi@<PI_LAN_IP>
 
 # Check service status
 sudo systemctl status kindle-dashboard
@@ -43,7 +43,7 @@ htop  # Press F4, type "node" to filter
 
 ```bash
 # SSH to Kindle
-ssh root@192.168.50.104
+ssh root@<KINDLE_IP>
 
 # Enter dashboard mode (stops framework, enables sleep prevention)
 /mnt/us/dashboard/start.sh
@@ -125,11 +125,11 @@ ps aux | grep framework | grep -v grep
 **Diagnosis:**
 ```bash
 # From Mac - Test connectivity
-ping -c 3 192.168.50.163
-curl http://192.168.50.163:3000/health
+ping -c 3 <PI_LAN_IP>
+curl http://<PI_LAN_IP>:3000/health
 
 # On Pi - Check service status
-ssh pi@192.168.50.163
+ssh pi@<PI_LAN_IP>
 sudo systemctl status kindle-dashboard
 ```
 
@@ -152,7 +152,7 @@ npm list canvas
 **Solution:**
 ```bash
 # On Pi - Clear weather cache
-ssh pi@192.168.50.163
+ssh pi@<PI_LAN_IP>
 rm -f ~/e_ink_screen/server/cache/weather_cache.json
 
 # Force fresh weather fetch
@@ -200,7 +200,7 @@ sudo journalctl -u kindle-dashboard --since "24 hours ago" | grep -i restart
 sudo journalctl -u kindle-dashboard --since "24 hours ago" | grep -i error | wc -l
 
 # On Kindle - Check successful updates
-ssh root@192.168.50.104
+ssh root@<KINDLE_IP>
 grep "Update successful" /mnt/us/dashboard/logs/dashboard-loop.log | tail -20
 
 # Check error count
@@ -214,7 +214,7 @@ grep -i error /mnt/us/dashboard/logs/dashboard-loop.log | tail -20
 ```
 ┌─────────────────────────┐
 │   Raspberry Pi Server   │
-│   192.168.50.163:3000   │
+│   <PI_LAN_IP>:3000   │
 │                         │
 │  ┌──────────────────┐   │
 │  │  Node.js Server  │   │
@@ -236,7 +236,7 @@ grep -i error /mnt/us/dashboard/logs/dashboard-loop.log | tail -20
           │
 ┌─────────▼───────────────┐
 │   Kindle Touch Device   │
-│   192.168.50.104        │
+│   <KINDLE_IP>        │
 │                         │
 │  ┌──────────────────┐   │
 │  │   Cron (*/5)     │   │
@@ -294,7 +294,7 @@ sudo journalctl -u kindle-dashboard -n 100 | grep "Served dashboard"
 top -b -n 1 | grep node
 
 # From Mac - Test response time
-time curl -o /dev/null http://192.168.50.163:3000/dashboard
+time curl -o /dev/null http://<PI_LAN_IP>:3000/dashboard
 ```
 
 ---
@@ -305,26 +305,26 @@ time curl -o /dev/null http://192.168.50.163:3000/dashboard
 
 ```bash
 # From Mac - Backup Pi configuration
-ssh pi@192.168.50.163 "tar czf ~/dashboard-backup-$(date +%Y%m%d).tar.gz ~/dashboard-server/.env ~/dashboard-server/cache"
-scp pi@192.168.50.163:~/dashboard-backup-*.tar.gz ~/backups/
+ssh pi@<PI_LAN_IP> "tar czf ~/dashboard-backup-$(date +%Y%m%d).tar.gz ~/dashboard-server/.env ~/dashboard-server/cache"
+scp pi@<PI_LAN_IP>:~/dashboard-backup-*.tar.gz ~/backups/
 
 # Backup Kindle configuration
-ssh root@192.168.50.104 "tar czf /tmp/kindle-dashboard-backup.tar.gz /mnt/us/dashboard"
-scp root@192.168.50.104:/tmp/kindle-dashboard-backup.tar.gz ~/backups/
+ssh root@<KINDLE_IP> "tar czf /tmp/kindle-dashboard-backup.tar.gz /mnt/us/dashboard"
+scp root@<KINDLE_IP>:/tmp/kindle-dashboard-backup.tar.gz ~/backups/
 ```
 
 ### Restore from Backup
 
 ```bash
 # Restore Pi server
-scp ~/backups/dashboard-backup-*.tar.gz pi@192.168.50.163:~/
-ssh pi@192.168.50.163
+scp ~/backups/dashboard-backup-*.tar.gz pi@<PI_LAN_IP>:~/
+ssh pi@<PI_LAN_IP>
 tar xzf dashboard-backup-*.tar.gz
 sudo systemctl restart kindle-dashboard
 
 # Restore Kindle files
-scp ~/backups/kindle-dashboard-backup.tar.gz root@192.168.50.104:/tmp/
-ssh root@192.168.50.104
+scp ~/backups/kindle-dashboard-backup.tar.gz root@<KINDLE_IP>:/tmp/
+ssh root@<KINDLE_IP>
 cd /
 tar xzf /tmp/kindle-dashboard-backup.tar.gz
 ```
