@@ -246,6 +246,14 @@ then applies tiered retention (24 hourly / 14 daily / 8 weekly) to
 ./scripts/install-byos-backup.sh      # logs to ~/Library/Logs/com.byos.backup.log
 ```
 
+A failed run sends a Discord DM through
+`~/Projects/home-ai/scripts/job-alert.sh` (skipped if home-ai is not checked
+out). "Container not running" (exit 4) alerts on the second failed run in a
+row, because the job also runs at login before Docker is up; a failed
+integrity or device check alerts at once. An ongoing outage alerts once per
+24 hours (latch: `~/byos-backups/.alert-state`, cleared by the next good
+run). `server/backup-byos-db.test.js` covers this with a fake `docker`.
+
 To restore, stop the container, `docker cp` a snapshot back over
 `database/storage/database.sqlite` in the `prod_database` volume, and start it.
 
