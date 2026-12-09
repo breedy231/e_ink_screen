@@ -340,19 +340,32 @@ function fortySnapshots() {
     return names.sort();
 }
 
-console.log('\nTest 8: empty or blank BYOS_BACKUP_DIR must not prune the current directory');
+console.log('\nTest 8: empty or blank BYOS_BACKUP_DIR counts as unset: the default, never the cwd');
 for (const [label, value] of [['empty', ''], ['whitespace-only', '   ']]) {
     withDir((dir) => {
-        const names = fortySnapshots();
-        touch(dir, names);
-        const r = runIn(dir, [], { BYOS_BACKUP_DIR: value });
-        check(r.status === 2, `${label}: exit code 2`, `status ${r.status}`);
-        check(r.stderr.startsWith('[prune-backups] refusing'), `${label}: stderr starts with refusing`, r.stderr);
-        check(r.stderr.split('\n').filter(Boolean).length === 1, `${label}: exactly one stderr line`, r.stderr);
-        check(r.stdout === '', `${label}: nothing pruned`, r.stdout);
-        sameList(list(dir), names, `${label}: all 40 files still present`);
+        withDir((home) => {
+            const names = fortySnapshots();
+            touch(dir, names);
+            const r = runIn(dir, [], { BYOS_BACKUP_DIR: value, HOME: home });
+            check(r.status === 0, `${label}: exit code 0`, `status ${r.status}`);
+            check(r.stderr.includes('no such directory') && r.stderr.includes(path.join(home, 'byos-backups')),
+                `${label}: reports the missing default directory`, r.stderr);
+            check(r.stderr.split('\n').filter(Boolean).length === 1, `${label}: exactly one stderr line`, r.stderr);
+            check(r.stdout === '', `${label}: nothing pruned`, r.stdout);
+            check(!fs.existsSync(path.join(home, 'byos-backups')), `${label}: nothing created`);
+            sameList(list(dir), names, `${label}: all 40 files in the cwd still present`);
+        });
     });
 }
+withDir((dir) => {
+    const names = fortySnapshots();
+    touch(dir, names);
+    const r = runIn(dir, [], { BYOS_BACKUP_DIR: '.' });
+    check(r.status === 2, 'BYOS_BACKUP_DIR=".": exit code 2', `status ${r.status}`);
+    check(r.stderr.startsWith('[prune-backups] refusing'), 'BYOS_BACKUP_DIR=".": stderr starts with refusing', r.stderr);
+    check(r.stdout === '', 'BYOS_BACKUP_DIR=".": nothing pruned', r.stdout);
+    sameList(list(dir), names, 'BYOS_BACKUP_DIR=".": all 40 files still present');
+});
 
 console.log('\nTest 9: explicit "." or empty argument');
 withDir((dir) => {
@@ -387,9 +400,6 @@ withDir((cwd) => {
     check(list(snaps).length < 40, './snaps was pruned', `${list(snaps).length} remain`);
 });
 
-// The spec also asked for an empty BYOS_BACKUP_DIR to fall to this default,
-// which contradicts its own Test 8 (same input, exit 2). Only "unset" is
-// pinned here until that is answered (NEEDS INPUT in the night report).
 console.log('\nTest 11: unset BYOS_BACKUP_DIR falls to ~/byos-backups');
 for (const [label, env] of [['unset', {}]]) {
     withDir((home) => {
