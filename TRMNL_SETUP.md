@@ -52,7 +52,7 @@ you're running BYOS on the same Pi. 4567 is the compose file's default.
 **`APP_URL` must be an address every poller (the Pi, and you) can actually
 reach** — see the production gotcha below. In production both the Mac and
 the Pi are on the tailnet, so `APP_URL` is the Mac's Tailscale IP
-(`100.97.122.88`) — stable, unlike the Mac's drifting LAN lease. If the Pi
+(`<MAC_TAILSCALE_IP>`) — stable, unlike the Mac's drifting LAN lease. If the Pi
 is ever *not* on the tailnet, a Tailscale address will not work for it.
 
 ## 3. Register a virtual device

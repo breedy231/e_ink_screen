@@ -27,7 +27,7 @@ original planning tickets.
 - **2026-10-11 — Pi reaches the Mac over Tailscale**: `TRMNL_BASE_URL`,
   `RSS_DIGEST_URL` (Pi `.env`) and BYOS's `APP_URL` (Mac
   `~/services/byos_laravel/docker/prod/.env`) moved from
-  `Brendans-MacBook-Pro-2.local` to the Mac's Tailscale IP `100.97.122.88`.
+  `<MAC_HOSTNAME>.local` to the Mac's Tailscale IP `<MAC_TAILSCALE_IP>`.
   Ends the IP-drift / mDNS-ENOTFOUND outage class (309 resolution failures
   Sep 15–23). Verified with a forced `/next` advance: `lastScreenFetchedAt`
   moved and the rendered PNG showed live content. Both `.env` files have
@@ -47,8 +47,8 @@ original planning tickets.
   would have killed the CTA screen permanently. Fixed by running the real
   `deploy-to-pi.sh` (first deploy of ~6 days of accumulated `server/` changes;
   `validate.sh` + 20 transit tests green first), repointing the "CTA Transit"
-  recipe's polling URL from `192.168.50.204:3000` (Mac) to
-  `192.168.50.163:3000` (Pi), and killing the orphaned Mac process. Also fixed
+  recipe's polling URL from `<MAC_LAN_IP>:3000` (Mac) to
+  `<PI_LAN_IP>:3000` (Pi), and killing the orphaned Mac process. Also fixed
   the Service Alerts block, which rendered four identical "Temporary Reroute"
   lines — the payload carries `routes` per alert, the Liquid just wasn't using
   it, so it now reads `146, 148 · Temporary Reroute`. Rotation cadence: the
@@ -112,7 +112,7 @@ original planning tickets.
   calendar + daily quote + status bar components. Later switched production
   to the `wild-swiss` layout and a 15-minute clock-aligned interval.
 - **2025-11-01 — [KD-013] Raspberry Pi production deployment**: systemd
-  service on the Pi (192.168.50.163:3000), auto-deploy timer, e-ink
+  service on the Pi (<PI_LAN_IP>:3000), auto-deploy timer, e-ink
   optimization server-side.
 - **[KD-012] Local auto-update system**: local HTTP server + Kindle-side
   scheduled fetching (superseded by KD-013/KD-014).

@@ -19,7 +19,11 @@ the URL you import to. To push a change:
 
 ```bash
 cd byos-recipes/cta
-zip -q -r /tmp/cta.zip settings.yml full.liquid half_vertical.liquid
+# settings.yml carries an @PI_LAN_IP@ placeholder; fill it in from network.local.env
+set -a; . ../../network.local.env; set +a   # defines PI_LAN_IP
+mkdir -p /tmp/cta-build && cp full.liquid half_vertical.liquid /tmp/cta-build/
+sed "s|@PI_LAN_IP@|$PI_LAN_IP|g" settings.yml > /tmp/cta-build/settings.yml
+(cd /tmp/cta-build && zip -q -r /tmp/cta.zip settings.yml full.liquid half_vertical.liquid)
 source ~/.config/byos.env
 curl -s -X POST "$BYOS_URL/api/plugin_settings/$(grep '^id:' settings.yml | cut -d' ' -f2)/archive" \
   -H "Authorization: Bearer $BYOS_TOKEN" -F "file=@/tmp/cta.zip"

@@ -44,3 +44,6 @@ kindle/config/*secret*
 /dashboard*.png
 /test_dashboard*.png
 backup/
+
+# Private network addresses (template: network.example.env)
+network.local.env

@@ -108,7 +108,7 @@ Full-day calendar + top Todoist. `server/calendar-service.js` already fetches
 iCal from `CALENDAR_URL` (a private **iCloud** URL — Apple Calendar, never
 Google) but answers "next event"; it needs a whole-day shape. Todoist needs a
 new `todoist-service.js` following the same cache/fallback chain.
-*Done when:* `curl http://192.168.50.163:3000/api/agenda` returns today's
+*Done when:* `curl http://<PI_LAN_IP>:3000/api/agenda` returns today's
 events + tasks, with fixtures and unit tests, degrading like the other
 services.
 
@@ -144,7 +144,7 @@ non-negotiable, the same way `npm run trmnl:preview` is for v0.
 - **"It works" and "it's deployed" are independent facts.** `deploy-to-pi.sh`
   is manual and nothing verifies it ran — the transit screen looked shipped for
   six days while BYOS was really polling a hand-started `node` process on the
-  Mac. Check `curl http://192.168.50.163:3000/api/<thing>` before believing
+  Mac. Check `curl http://<PI_LAN_IP>:3000/api/<thing>` before believing
   anything is in production.
 - **The Kindle does not answer ICMP.** A failed `ping` means nothing. Use
   `nc -z <ip> 22`, or the Pi's `/health`.

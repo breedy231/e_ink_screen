@@ -277,7 +277,7 @@ Run these from the Mac, on the LAN. Nothing below has been run.
 5. **Verify it is actually deployed.** "It works" and "it's deployed" are
    independent facts (CLAUDE.md).
    ```bash
-   curl -s http://192.168.50.163:3000/api/horoscope | jq '.source, .date, .stale, .moonAlert.headline, [.signs[].name]'
+   curl -s http://<PI_LAN_IP>:3000/api/horoscope | jq '.source, .date, .stale, .moonAlert.headline, [.signs[].name]'
    ```
    Expect `"api"`, or `"cache"` on a repeat call, with today's date and
    `stale: false`.

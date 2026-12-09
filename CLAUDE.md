@@ -12,7 +12,7 @@ codebase review that shaped the current structure.
 ```
 ┌──────────────────────┐   GET /dashboard?battery=N&charging=N   ┌──────────────────────────┐
 │ Kindle Touch         │ ──────────────────────────────────────▶ │ Raspberry Pi             │
-│ 192.168.50.104       │       e-ink optimized PNG (~25KB)       │ 192.168.50.163:3000      │
+│ <KINDLE_IP>       │       e-ink optimized PNG (~25KB)       │ <PI_LAN_IP>:3000      │
 │                      │ ◀────────────────────────────────────── │                          │
 │ upstart: dashboard   │                                         │ systemd:                 │
 │  └─ on-boot.sh       │                                         │  kindle-dashboard        │
@@ -192,13 +192,13 @@ white), no gradients. The server's `optimize-for-eink.py` pass
 ## Device & network reference
 
 - **Kindle Touch 4th gen**: 600x800 e-ink, 16-level grayscale, jailbroken
-  with KUAL + SSH. IP `192.168.50.104`. **Direct password SSH from the dev
+  with KUAL + SSH. IP `<KINDLE_IP>`. **Direct password SSH from the dev
   machine works** — no jump host needed, and `deploy-kindle.sh` connects
   directly. Force password auth (`-o PreferredAuthentications=password -o
   PubkeyAuthentication=no`); key auth is not set up. Root password:
   `KINDLE_PASSWORD` env — never committed (it was once; see
   `SECURITY_ROTATION.md` for the rotation runbook).
-- **Raspberry Pi**: `192.168.50.163`. Server code lives at `~/dashboard-server/server`
+- **Raspberry Pi**: `<PI_LAN_IP>`. Server code lives at `~/dashboard-server/server`
   on the Pi — plain files rsynced by `./deploy-to-pi.sh`, NOT a git checkout — run
   under the `kindle-dashboard` systemd service (`WorkingDirectory=~/dashboard-server/server`,
   `EnvironmentFile=~/dashboard-server/.env`). There is no auto-deploy timer active;
@@ -222,7 +222,7 @@ white), no gradients. The server's `optimize-for-eink.py` pass
   quarter). To compare, also count fetches 7:00–21:45 (60 expected/day) —
   missed quarters are the cost of cold reconnects.
 - **Reaching the Kindle with the radio off between fetches:** it's on WiFi
-  only ~10s per quarter hour. `curl http://192.168.50.163:3000/hold` (default
+  only ~10s per quarter hour. `curl http://<PI_LAN_IP>:3000/hold` (default
   30 min, `?minutes=` up to 120) makes the loop keep the radio on from its
   next fetch. `deploy-kindle.sh` does this itself and waits up to 17 min.
   `stop.sh` re-enables WiFi after killing the loop (SIGKILL skips the loop's
@@ -277,12 +277,12 @@ the Pi (flipped from `alternate` — TRMNL is now the sole source for
 `/dashboard`; native portrait layouts like `wild-swiss` are unused, see
 "Landscape mount" below). BYOS (`byos_laravel`) runs as a Docker container
 on Brendan's always-on Mac (`~/services/byos_laravel/docker/prod`),
-reachable from the Pi over Tailscale at `http://100.97.122.88:4567` (see
+reachable from the Pi over Tailscale at `http://<MAC_TAILSCALE_IP>:4567` (see
 "Mac addressing" below). Playlist is mostly
 still the seeded demo recipes (weather, quotes, history, etc.) plus one
 real recipe: **"CTA Transit"** (`server/transit-service.js` +
 `/api/transit`) — **fully live as of 2026-08-16**: both CTA keys are in the
-Pi's `.env` and the recipe polls `http://192.168.50.163:3000/api/transit`.
+Pi's `.env` and the recipe polls `http://<PI_LAN_IP>:3000/api/transit`.
 Most of the playlist is still not real content.
 
 **Update 2026-08-17:** the device now cycles a single **`2Lx1R` mashup** in
@@ -313,8 +313,8 @@ of them.
 
 **Mac addressing (2026-10-11):** everything the Pi fetches from the Mac —
 `TRMNL_BASE_URL`, `RSS_DIGEST_URL`, and BYOS's own `APP_URL` (which builds
-the absolute `image_url`) — uses the Mac's **Tailscale IP `100.97.122.88`**.
-Both machines are on the tailnet (the Pi is node `pihole`, `100.85.77.43`).
+the absolute `image_url`) — uses the Mac's **Tailscale IP `<MAC_TAILSCALE_IP>`**.
+Both machines are on the tailnet (the Pi is node `pihole`, `<PI_TAILSCALE_IP>`).
 The earlier LAN-IP and `.local` approaches both failed in production: the
 Mac's private Wi-Fi MAC makes its DHCP lease drift (`EHOSTUNREACH`), and the
 Pi's long-running Node process loses mDNS resolution after a drift
@@ -327,7 +327,7 @@ Cautionary tale worth remembering: from 2026-08-10 to 2026-08-16 this screen
 *looked* shipped but the code had never been deployed to the Pi — BYOS was
 polling a hand-started `node` process on the Mac. **`deploy-to-pi.sh` is
 manual and nothing verifies it ran**, so "it works" and "it's deployed" are
-independent facts here. Check `curl http://192.168.50.163:3000/api/<thing>`
+independent facts here. Check `curl http://<PI_LAN_IP>:3000/api/<thing>`
 before believing a feature is in production.
 
 `.env` (including `TRMNL_MODE`) lives only on the Pi at
@@ -434,3 +434,16 @@ and/or `UPDATE_INTERVAL` together. CLI-only forced advance:
 > physically remounting the Kindle landscape (nothing blocks on this
 > except seeing renders upright on the real device — flag it as ready
 > whenever the frame's been flipped).
+
+## Private network addresses
+
+Real LAN and Tailscale addresses are not committed. Docs use placeholders
+(`<PI_LAN_IP>`, `<KINDLE_IP>`, `<MAC_LAN_IP>`, `<MAC_TAILSCALE_IP>`,
+`<PI_TAILSCALE_IP>`, `<ROUTER_IP>`, `<KINDLE_USB_IP>`, `<KINDLE_USB_HOST_IP>`).
+The real values live in the gitignored `network.local.env` at the repo root
+(template: `network.example.env`). Shell scripts source it through
+`scripts/lib/network-env.sh`; the Node server and `trmnl-preview.py` read the
+same names from environment variables (`MAC_TAILSCALE_IP`, `ROUTER_IP`,
+`RSS_DIGEST_URL`). On the Pi, put `MAC_TAILSCALE_IP=...` (or `RSS_DIGEST_URL`)
+in `server/.env`. `deploy-kindle.sh` fills `@PI_LAN_IP@` in the Kindle config
+at deploy time; BYOS recipe `settings.yml` files use the same placeholder.

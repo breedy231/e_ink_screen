@@ -14,6 +14,10 @@
 #
 set -e
 
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT_DIR/scripts/lib/network-env.sh"
+load_network_env "$ROOT_DIR"
+
 STAGE_DIR="${STAGE_DIR:-$HOME/.cache/kindle-kitchen-jailbreak}"
 KINDLE_VOL="${KINDLE_VOL:-/Volumes/Kindle}"
 
@@ -204,8 +208,8 @@ cmd_ssh() {
            "   (installs the staged usbnet package)" \
            "2. Then start usbnet with:  ;un" \
            "3. Connect USB and check from this Mac:" \
-           "      sudo ifconfig usb0 192.168.15.201" \
-           "      ssh root@192.168.15.244        # no password over USB" \
+           "      sudo ifconfig usb0 ${KINDLE_USB_HOST_IP:-<KINDLE_USB_HOST_IP>}" \
+           "      ssh root@${KINDLE_USB_IP:-<KINDLE_USB_IP>}        # no password over USB" \
            "" \
            "Over USB dropbear runs with -n (no password check). Do NOT" \
            "enable USE_WIFI until keys are installed — see setup-kitchen-kindle.sh"

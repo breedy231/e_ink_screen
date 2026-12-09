@@ -194,7 +194,7 @@ OPTIONS:
 
 EXAMPLES:
     ${0}                                    # Use default settings
-    ${0} --host 192.168.1.100 --port 8080  # Custom server
+    ${0} --host <PI_LAN_IP> --port 8080  # Custom server
     ${0} --grid --verbose                   # Debug mode with test grid
     ${0} --dry-run                          # Test configuration
 

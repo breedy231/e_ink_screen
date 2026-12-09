@@ -22,7 +22,9 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-KINDLE_HOST="${KINDLE_HOST:-192.168.50.104}"
+. "$SCRIPT_DIR/scripts/lib/network-env.sh"
+load_network_env "$SCRIPT_DIR"
+KINDLE_HOST="${KINDLE_HOST:-${KINDLE_IP:-}}"
 KINDLE_USER="${KINDLE_USER:-root}"
 TARGET_DIR="/mnt/us/dashboard"
 RESTART=false
@@ -38,6 +40,9 @@ while [ $# -gt 0 ]; do
         *) echo "Unknown option: $1 (usage: $0 [--host IP] [--via HOST|none] [--restart] [--install-boot-job])"; exit 1 ;;
     esac
 done
+
+[ -n "$KINDLE_HOST" ] || require_net KINDLE_IP
+require_net PI_LAN_IP
 
 if [ -z "$KINDLE_PASSWORD" ] && [ -f "$HOME/.config/kindle.env" ]; then
     . "$HOME/.config/kindle.env"
@@ -77,7 +82,7 @@ SSH_OPTS="-o ConnectTimeout=10 -o PreferredAuthentications=password -o PubkeyAut
 # The loop turns the Kindle's radio off between fetches
 # (WIFI_BETWEEN_FETCHES=off), so ask the Pi to hold it on and wait for the
 # next fetch to bring it up. Harmless when the radio is already on.
-PI_HTTP="${PI_HTTP:-http://192.168.50.163:3000}"
+PI_HTTP="${PI_HTTP:-http://${PI_LAN_IP}:3000}"
 kindle_reachable() {
     nc -z -G 5 "$KINDLE_HOST" 22 2>/dev/null || nc -z -w 5 "$KINDLE_HOST" 22 2>/dev/null \
         || ssh -o ConnectTimeout=5 pi "nc -z -w 3 $KINDLE_HOST 22" 2>/dev/null
@@ -172,7 +177,11 @@ for f in $FILES $ASSETS; do
 done
 
 echo "  -> config/dashboard.conf"
-retry run_scp "$SCRIPT_DIR/$CONFIG_FILE" "$TARGET_DIR/config/dashboard.conf"
+# The tracked config carries an @PI_LAN_IP@ placeholder; fill it in for the device copy.
+RENDERED_CONF="$(mktemp)"
+trap 'rm -f "$RENDERED_CONF"' EXIT
+sed "s|@PI_LAN_IP@|$PI_LAN_IP|g" "$SCRIPT_DIR/$CONFIG_FILE" > "$RENDERED_CONF"
+retry run_scp "$RENDERED_CONF" "$TARGET_DIR/config/dashboard.conf"
 
 # chmod is best-effort: /mnt/us is vfat, so scripts are invoked as `sh script`
 # and the exec bit is not relied upon.

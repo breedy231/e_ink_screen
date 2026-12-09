@@ -81,6 +81,8 @@ source ~/.config/byos.env
 curl -s -X POST "$BYOS_URL/api/plugin_settings/$(cat .trmnlp_id)/archive" \
   -H "Authorization: Bearer $BYOS_TOKEN" -F "file=@../cta.zip"
 ```
+The tracked `settings.yml` files use an `@PI_LAN_IP@` placeholder in `polling_url`; substitute the real address from `network.local.env` before zipping (see `byos-recipes/README.md`).
+
 
 `settings.yml` mirrors `PluginExportService::generateSettingsYaml`:
 
@@ -90,7 +92,7 @@ no_screen_padding: 'no'
 dark_mode: 'no'
 strategy: polling
 polling_verb: get
-polling_url: http://192.168.50.163:3000/api/transit
+polling_url: http://<PI_LAN_IP>:3000/api/transit
 refresh_interval: 5
 id: 01a01009-1725-7f8c-b504-16b46214267e   # must match the trmnlp_id you POST to
 ```
@@ -173,7 +175,7 @@ The Pi serves a cached image, so a fetch right after a change returns the
 Practical check: poll until the byte size changes, then read the file.
 
 ```bash
-curl -s -o /tmp/dash.png -w "%{size_download}\n" http://192.168.50.163:3000/dashboard
+curl -s -o /tmp/dash.png -w "%{size_download}\n" http://<PI_LAN_IP>:3000/dashboard
 ```
 
 Same size = still cached, not "no change". Faster loops for iterating on
@@ -182,7 +184,7 @@ markup, without touching the device, are in `TRMNL_SETUP.md`
 
 Rendering a recipe from the LaraPaper UI writes a PNG under
 `/storage/…/images/generated`. Fetch it over the **`APP_URL` address**
-(`http://100.97.122.88:4567/…`, the Mac's Tailscale IP) — `localhost` returns HTML/404 for the same
+(`http://<MAC_TAILSCALE_IP>:4567/…`, the Mac's Tailscale IP) — `localhost` returns HTML/404 for the same
 path. Playwright screenshots are not a workaround here: the files never
 appear on disk, `fetch` inside the page fails CORS, and `canvas.toDataURL`
 throws `SecurityError: Tainted canvases`.

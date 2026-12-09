@@ -17,7 +17,7 @@ LAN to run.
 |---|---|---|---|
 | Discord **webhook** alerts: battery, bedtime, device silent, BYOS stale | Pi (`notify.js`, `DISCORD_WEBHOOK_URL`) | Post embeds | **Outbound only.** A webhook can't receive anything. |
 | Discord **home-assistant channel** (Claude Code Channels) | Separate. Where the session runs is **unknown to me**. | An agent that reads channel messages and runs tools | Inbound plus outbound. It reaches the LAN **only if** the session runs on the Mac or the Pi. |
-| Ollama and a `llama-server` service | Mac `192.168.50.204` | Local generation | LAN |
+| Ollama and a `llama-server` service | Mac `<MAC_LAN_IP>` | Local generation | LAN |
 | Nightly **RSS digest**, `last_digest.json` on `:8765` | Mac (launchd `com.brendan.rss-digest-serve`) | Already feeds `/api/rss` → the RSS tile | Mac → Pi (the Pi pulls) |
 | Morning **fitness briefing**, `daily-briefing.py` at 08:00 | Mac (`com.brendan.fitlocal-briefing`) | An LLM training recommendation, currently written **only as Markdown into Obsidian** | Nowhere yet (a `--json` output is KITCHEN_HANDOFF task 1) |
 | `/next`, `/api/poke`, `/health`, `/api/*` | Pi `:3000` | Playlist advance, liveness, tile JSON | LAN, plain HTTP, no auth |
@@ -149,10 +149,10 @@ LAN**, it can already reach everything. No new code is needed, just a runbook
 skill in that session's working directory:
 
 - Read-only by default:
-  - `curl -s http://192.168.50.163:3000/health | jq`
+  - `curl -s http://<PI_LAN_IP>:3000/health | jq`
   - `curl -s …/api/transit | jq '.rail.lines'`
-  - `nc -z 192.168.50.104 22`
-  - `curl -s -o /dev/null -w '%{http_code}' http://192.168.50.204:4567/`
+  - `nc -z <KINDLE_IP> 22`
+  - `curl -s -o /dev/null -w '%{http_code}' http://<MAC_LAN_IP>:4567/`
   - `ssh pi 'journalctl -u kindle-dashboard -n 50 --no-pager'`
 - `/next` allowed.
 - **Restarts only with explicit confirmation** in the channel: `systemctl
@@ -247,7 +247,7 @@ literally a synthesised header ("high 61°, good run day").
 
 ## LAN plumbing notes for whoever builds these
 
-- The Mac is addressed two ways: BYOS at `192.168.50.204` (a DHCP
+- The Mac is addressed two ways: BYOS at `<MAC_LAN_IP>` (a DHCP
   reservation) and RSS at the mDNS name, because `config.js` says
   reservations "don't stick" under macOS private Wi-Fi addressing. Those two
   claims conflict (review F18).

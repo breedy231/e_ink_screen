@@ -14,6 +14,8 @@ PI_HOST="pi"  # SSH alias from ~/.ssh/config
 PI_DIR="dashboard-server/server"
 LOCAL_DIR="server/"
 PROJECT_ROOT="$(cd "$(dirname "$0")" && pwd)"
+. "$PROJECT_ROOT/scripts/lib/network-env.sh"
+load_network_env "$PROJECT_ROOT"
 PREVIEW_DIR="$PROJECT_ROOT/test-images"
 
 # Parse args
@@ -98,11 +100,12 @@ fi
 
 # 4. Preview - fetch the dashboard image back and open it
 if [ "$PREVIEW" = true ]; then
+    require_net PI_LAN_IP
     echo -n "Fetching dashboard preview from Pi ... "
     PREVIEW_FILE="$PREVIEW_DIR/pi_preview_$(date +%Y-%m-%d_%H-%M-%S).png"
     # Retry a few times since the server may still be starting up
     for i in 1 2 3; do
-        if curl -sf -o "$PREVIEW_FILE" --connect-timeout 3 --max-time 15 "http://192.168.50.163:3000/dashboard"; then
+        if curl -sf -o "$PREVIEW_FILE" --connect-timeout 3 --max-time 15 "http://${PI_LAN_IP}:3000/dashboard"; then
             echo "done -> $PREVIEW_FILE"
             open "$PREVIEW_FILE"
             break
@@ -111,7 +114,7 @@ if [ "$PREVIEW" = true ]; then
             echo -n "retry ... "
             sleep 2
         else
-            echo "failed (server may still be starting - try: curl http://192.168.50.163:3000/dashboard -o preview.png)"
+            echo "failed (server may still be starting - try: curl http://${PI_LAN_IP}:3000/dashboard -o preview.png)"
         fi
     done
 fi

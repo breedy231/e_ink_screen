@@ -393,7 +393,12 @@ def serve(cfg, port):
     # Best-effort LAN address, so the URL can be pasted into another machine.
     probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        probe.connect(("192.168.50.1", 1))
+        # ROUTER_IP (see network.example.env) picks the right interface; without
+        # it, fall back to the hostname lookup below.
+        router_ip = os.environ.get("ROUTER_IP")
+        if not router_ip:
+            raise OSError("ROUTER_IP not set")
+        probe.connect((router_ip, 1))
         lan = probe.getsockname()[0]
     except OSError:
         lan = socket.gethostbyname(socket.gethostname())

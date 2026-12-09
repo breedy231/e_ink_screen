@@ -12,8 +12,12 @@
 #
 set -e
 
-USB_IP="192.168.15.244"
-USB_HOST_IP="192.168.15.201"
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT_DIR/scripts/lib/network-env.sh"
+load_network_env "$ROOT_DIR"
+require_net KINDLE_USB_IP KINDLE_USB_HOST_IP
+USB_IP="$KINDLE_USB_IP"
+USB_HOST_IP="$KINDLE_USB_HOST_IP"
 PUBKEY="${PUBKEY:-$HOME/.ssh/id_ed25519.pub}"
 
 log()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -74,7 +78,7 @@ log "Writing usbnet config (WiFi SSH on, key auth)"
 # Written with printf and no CRs: this file must keep UNIX line endings, and
 # must not be edited while usbnet is running.
 kssh 'printf "%s\n" \
-  "KINDLE_IP=192.168.15.244" \
+  "KINDLE_IP=$USB_IP" \
   "USE_WIFI=\"true\"" \
   "USE_WIFI_SSHD_ONLY=\"true\"" \
   "USE_OPENSSH=\"false\"" \

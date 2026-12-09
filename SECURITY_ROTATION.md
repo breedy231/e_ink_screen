@@ -15,7 +15,7 @@ compromised and rotate them.
 
 ```sh
 # SSH to the Kindle (via the Pi jump host if direct SSH fails)
-ssh root@192.168.50.104
+ssh root@<KINDLE_IP>
 passwd    # set a new root password
 ```
 
