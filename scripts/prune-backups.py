@@ -37,18 +37,18 @@ NAME_RE = re.compile(r"^byos-(\d{8})-(\d{6})\.sqlite$")
 def main(argv: list[str]) -> int:
     # Path("") is ".", so a blank value must never reach Path(): pruning
     # wherever the script happened to be started would delete files from the
-    # wrong place. A blank argument counts as not given. A BYOS_BACKUP_DIR that
-    # is set but blank is refused rather than defaulted (conservative; deletes
-    # nothing). Whether it should default instead is an open question.
+    # wrong place. A blank argument or a blank BYOS_BACKUP_DIR counts as not
+    # given and falls through to the default. For an empty value that matches
+    # backup-byos-db.sh (${BYOS_BACKUP_DIR:-$HOME/byos-backups}); a
+    # whitespace-only value still differs there (see NIGHT_TODOS.md).
     raw = argv[1] if len(argv) > 1 else ""
     if not raw.strip():
-        if "BYOS_BACKUP_DIR" in os.environ:
-            raw = os.environ["BYOS_BACKUP_DIR"]
-        else:
-            raw = "~/byos-backups"
+        raw = os.environ.get("BYOS_BACKUP_DIR", "")
+    if not raw.strip():
+        raw = "~/byos-backups"
     backup_dir = Path(raw).expanduser()
 
-    if not raw.strip() or str(backup_dir) == ".":  # Path("./") also normalises to "."
+    if str(backup_dir) == ".":  # "." and "./" both normalise to "."
         print("[prune-backups] refusing to prune the current directory", file=sys.stderr)
         return 2
 
