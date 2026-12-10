@@ -25,7 +25,7 @@
     "python": "../venv/bin/python3"
   },
   "dependencies": {
-    "canvas": "^2.11.2",
+    "canvas": "^3.2.3",
     "date-fns": "^4.4.0",
     "node-ical": "^0.27.7"
   },
