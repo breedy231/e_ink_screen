@@ -27,7 +27,7 @@
   "dependencies": {
     "canvas": "^2.11.2",
     "date-fns": "^2.30.0",
-    "node-ical": "^0.25.5"
+    "node-ical": "^0.27.7"
   },
   "engines": {
     "node": ">=14.0.0"
