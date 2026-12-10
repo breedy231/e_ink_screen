@@ -23,3 +23,11 @@ call it on both paths and pass a failure to
 2. Alert through home-ai's `job-alert.sh` (as rss-digest's `run.sh` does)?
 3. The shell half can't be tested at night (Docker, launchd). OK for the
    night agent to do only the Python check, and you wire the shell by day?
+
+## Status (2026-12-09)
+
+Partly done by hand in branch `fix/byos-backup-alert`: a failed run
+(container down, integrity, no devices, docker error) now alerts through
+`job-alert.sh`, with a latch. Still open from this draft: the newest-backup
+age check, which is the only thing that would catch the launchd job itself
+not running.
