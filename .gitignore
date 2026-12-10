@@ -47,3 +47,6 @@ backup/
 
 # Private network addresses (template: network.example.env)
 network.local.env
+
+# Python venv for the image-script tests (night harness and local)
+venv/
