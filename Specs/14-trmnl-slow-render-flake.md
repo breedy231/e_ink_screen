@@ -4,9 +4,13 @@
 
 `NIGHT_TODOS.md`: the slow-render case in `server/trmnl-service.test.js`
 (Test 3b, "Slow BYOS Render Completes In Background", the case that starts
-around line 107; the `first.source` assert is near line 151) failed once in a
+around line 107; the `first.source` assert is line 146 and the `third.source` assert is line 151) failed once in a
 reviewer's full `npm test` run with `Cannot read properties of null (reading
-'source')` and passed standalone. A flaky test in the only CI check trains
+'source')` and passed standalone. The report gave no line. Most likely it was
+`third` (line 151): `first` and `second` are called right after the seed,
+while `third` runs after a 1000 ms wait, which is when another run deleting
+the shared `cache/trmnl_test_slow` folder would remove `screen.png`. That
+points at the shared-folder theory, not the timing one. A flaky test in the only CI check trains
 everyone to rerun and ignore red builds. Find why the case can see `null`, and
 make it pass every time without weakening what it checks.
 
@@ -38,6 +42,12 @@ In:
   cache. It must still assert: first call serves `expired-cache`, second call
   during the render does not re-hit BYOS (`displayHits === 1`), third call
   returns `source: 'cache'` with a newer `fetchedAt`, exactly one BYOS request.
+- Test 5 (`generateDashboard('trmnl', { mockData: true })`, ~line 179) builds
+  services with default paths, so it writes under the real `cache/`. Either
+  (a) pass `services: createServices({ mockData: true, cacheRoot: <tmp> })`
+  (`generateDashboard` accepts `opts.services`; this DEPENDS ON SPEC 13, which
+  adds `cacheRoot`, so do spec 13 first), or (b) if spec 13 is not merged,
+  leave Test 5 alone and use the narrowed criterion in "Done when".
 - `server/trmnl-service.js`: ONLY if the null comes from a real race in the
   service (for example `downloadImage` using the short `requestTimeout` as its
   socket timeout so a slow image fetch fails after the render finished). Then
@@ -65,6 +75,8 @@ Out:
 
 - The repeated runs above pass; the commit message states the cause found
   (shared real `cache/` folder, test timing, or a service race).
-- `cd server && npm test` passes. Nothing is created under the real `cache/`
-  by this test file.
+- `cd server && npm test` passes. With (a), nothing is created under the real
+  `cache/` by this test file. With (b), the criterion is narrowed: Test 3b and
+  `freshCacheDir()` create nothing under the real `cache/` (Test 5 may still
+  write there until spec 13 lands).
 - Move this file to `Specs/done/`.

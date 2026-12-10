@@ -42,14 +42,30 @@ In:
     behavior (any caller acknowledges), and log one `WARN` line at startup
     saying `KINDLE_IP` is not set so any caller can acknowledge a hold. No
     crash, no new failure mode before the Pi's `.env` is updated.
-- `server/local-dashboard-server.test.js`: new test after Test 3, rows below.
-  Use the same server helper as Test 3. The test server listens on
-  `127.0.0.1` and its client is `127.0.0.1`, so make the "Kindle" row configure
-  `kindleIp: '127.0.0.1'` and the "other address" row configure
-  `kindleIp: '127.0.0.2'`. No alias or second interface is needed. Test
-  `isKindleRequest` directly with fake `req` objects for the `::ffff:` form and
-  for a request that carries `X-Forwarded-For` naming the Kindle address
-  (must NOT count).
+- `server/local-dashboard-server.js` also: `isKindleRequest(req)` must treat a
+  request with no `req.socket` (or no `remoteAddress`) as not the Kindle,
+  without throwing. The existing tests pass a fake `req` with no socket.
+- `server/local-dashboard-server.test.js`: this file opens no socket. Its
+  `get(server, url, method)` helper (~line 86) passes a fake req
+  `{ url, method, headers: {} }` and `makeServer()` (~line 59) takes no
+  options. Change the helpers, not the server:
+  - `get()` gets an optional fourth argument `remoteAddress`; when given, it
+    adds `socket: { remoteAddress }` to the fake req (and an optional
+    `headers` override for the `X-Forwarded-For` row).
+  - `makeServer(options = {})` spreads `options` into the constructor options.
+    It must force the blank case when asked: in the server constructor use
+    `'kindleIp' in options ? options.kindleIp : config.KINDLE_IP` (or `??`),
+    never `||`, so a test passing `kindleIp: ''` gets legacy behavior even if
+    `KINDLE_IP` is set in the environment.
+  - Existing tests that call `/api/hold` keep passing unchanged: they run with
+    `kindleIp` unset in `makeServer()` and the test file clears
+    `config.KINDLE_IP` (as it does for `TRMNL_MODE`, and restores it in
+    `restore()`), so today's any-caller behavior holds for them.
+  - New test after Test 3, rows below. "Kindle" row: `makeServer({ kindleIp:
+    '192.0.2.10' })` and `get(..., '192.0.2.10')`; "other address" row calls
+    from `192.0.2.11`. Test `isKindleRequest` directly with fake `req`
+    objects for the `::ffff:` form, for a missing `socket`, and for a request
+    that carries `X-Forwarded-For` naming the Kindle address (must NOT count).
 - Delete the `NIGHT_TODOS.md` line that starts
   `- server/local-dashboard-server.js:633`.
 

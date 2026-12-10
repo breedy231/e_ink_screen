@@ -3,7 +3,7 @@
 ## Goal
 
 `createServices()` in `server/generate.js` (the function starts near line 55)
-builds ten services. Each service's own constructor calls
+builds nine services (weather, pokemon, calendar, trmnl, transit, todoist, fitness, rss, horoscope). Each service's own constructor calls
 `fs.mkdirSync(this.cacheDir, { recursive: true })` (calendar, rss, fitness,
 pokemon, horoscope, todoist, transit, trmnl, weather; verify with
 `grep -n mkdirSync server/*-service.js`). So creating a `LocalDashboardServer`
@@ -21,7 +21,11 @@ In:
   before each `fs.writeFileSync` / temp-file write that targets `cacheDir`
   (calendar `saveCachedData`, rss, fitness, todoist, transit, weather, the
   horoscope temp-file write, trmnl `saveMeta` and the image write in
-  `downloadImage`, the mock-screen write in trmnl, pokemon sprite writes).
+  `downloadImage`, the mock-screen write in trmnl, and the pokemon sprite
+  write: `fs.createWriteStream(paths.raw)` in `downloadSprite`
+  (`pokemon-service.js` ~line 131), which is a stream, not a
+  `writeFileSync`, so it is easy to miss; plus the optimizer output if it
+  writes into `cacheDir`).
   Put it in a small private helper per service if there are several write
   sites. Writes already sit inside try/catch in most services: keep their
   error handling as it is.
@@ -36,7 +40,11 @@ In:
   When given, pass `cacheDir` to each service as `cacheRoot` for the services
   that default to `cache/`, `path.join(cacheRoot, 'trmnl')` for trmnl, and
   `path.join(cacheRoot, 'pokemon')` for pokemon (the same shapes as today's
-  defaults). When absent, pass nothing, so default paths are unchanged.
+  defaults). `cacheRoot` also moves the Pokemon history file: today
+  `PokemonService` hands `PokemonSelector` a `historyFile` defaulting to
+  `<repo>/cache/pokemon-history.json` (`pokemon-service.js` ~line 34), so
+  with a root, pass `historyFile: path.join(cacheRoot, 'pokemon-history.json')`.
+  When absent, pass nothing, so default paths are unchanged.
 - `server/local-dashboard-server.js`: constructor option `cacheRoot`, passed to
   `createServices`. Default unchanged.
 - `server/local-dashboard-server.test.js`: delete the `fs.mkdirSync` stub in

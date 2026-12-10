@@ -18,7 +18,7 @@ the old note are out of date: `DEST_DIR=` is now near line 36 and the
 2. When the snapshot was written and promoted but `prune-backups.py` fails,
    the run ends with the pruner's own code (1 or 2). Exit 2 is also
    "integrity check failed", so the alert reads as if there were no backup.
-   Old backups that never get pruned would slowly fill the Pi's disk, so the
+   Old backups that never get pruned would slowly fill this Mac's disk, so the
    failure must still be reported, but as its own thing.
 
 ## Decision (Brendan, 2026-12-10) and one correction
@@ -53,7 +53,12 @@ In:
   that exits with `$FAKE_PRUNE_RC` first on the sandbox `PATH` (the script
   calls only `python3` for pruning). Never touch the real `~/byos-backups`:
   for the default-folder rows set `HOME` to a fresh temp dir and
-  `BYOS_BACKUP_DIR` as below, then assert on `<HOME>/byos-backups`.
+  `BYOS_BACKUP_DIR` as below, then assert on `<HOME>/byos-backups`. The
+  sandbox's `spawnSync` call currently sets no `cwd`, so the OLD code would
+  write a backup and `.alert-state` into the folder the test runs from for the
+  `.` and `./` rows. Require `cwd: <a fresh empty sandbox dir>` for those rows
+  and assert that folder is still empty afterwards (this is what makes them
+  fail before the change and keeps stray files out of the repo).
   Already wired in `server/package.json`; do not add a second entry.
 - Delete the `NIGHT_TODOS.md` line that starts `- scripts/backup-byos-db.sh:23`.
 
@@ -62,7 +67,7 @@ Out:
   the Docker-down logic that is already on main, the `--max-age-hours`
   wiring (spec 10 leaves the shell wiring for a daytime session; keep this
   change from touching that call site beyond the prune call above), anything
-  on the Pi. Never run the real script against Docker.
+  on the Pi (this job runs on the Mac, not the Pi). Never run the real script against Docker.
 
 ## Behavior
 

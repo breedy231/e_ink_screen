@@ -31,8 +31,14 @@ In:
     keys the old way (`localDateKey(start)`, same end rules as today, an end
     not after the start counts as one day). `formatEvent` labels an all-day
     event from the key too (via `Date.UTC` on the key's parts, as it does
-    today), and its `_sortTime` for all-day events becomes the UTC midnight of
-    the key, so ordering does not depend on the zone either.
+    today), and its `_sortTime` for all-day events becomes midnight of the key's date
+    in `this.timezone` (Chicago), NOT UTC midnight. The upcoming list
+    (`server/calendar-service.js` ~line 249) sorts all-day and timed events
+    together by `_sortTime`, and UTC midnight of Dec 25 (6 pm Dec 24
+    Chicago) would sort a Dec 25 all-day event above a Dec 24 7 pm event.
+    Compute it with the same timezone helper the timed path uses (or sort by
+    date key, all-day first, then time); today's code already puts all-day
+    first within a day in `today`/`tomorrow`.
   - Use `server/local-date.js` only if a helper there fits; do not widen it.
 - `server/calendar-service.test.js`: new tests, rows below. Pass `now` and
   `America/Chicago` explicitly. The cross-zone rows run the writer and the
@@ -58,10 +64,13 @@ Out:
 | Multi-day all-day event Sat Dec 26 to Sun Dec 27 (feed end Dec 28, exclusive) | both days, no shift |
 | Old cache file without `startDate`/`endDate` | loads; same result as today |
 | Timed event at 11:30 pm Chicago | unchanged from spec 07 |
+| Upcoming list with an all-day event Dec 25 and a timed event Dec 24 7 pm Chicago | Dec 24 7 pm event first, Dec 25 all-day second; same under `TZ=UTC` |
 
 ## Done when
 
-- The cross-zone rows fail before the change and pass after; existing calendar
+- The UTC-written/Chicago-read row fails before the change and passes after
+  (the Chicago-written/UTC-read row already passes today; it is a regression
+  guard only, not a fail-first row); existing calendar
   tests pass under both `TZ=UTC` and `TZ=America/Chicago`.
 - `cd server && npm test` passes.
 - Say in the commit message: the Pi's existing `cache/calendar_cache.json`
