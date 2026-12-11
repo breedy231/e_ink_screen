@@ -36,3 +36,15 @@ jobs:
       - name: Run tests
         working-directory: server
         run: npm test
+
+      # Pillow tests for the e-ink image scripts (server/test_*.py). Sizes and
+      # modes only, so they behave the same on Linux as on the Mac.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        run: pip install -r server/requirements.txt
+
+      - name: Run Python tests
+        run: python3 -m unittest discover -s server -p "test_*.py"
