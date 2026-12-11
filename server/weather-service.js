@@ -29,10 +29,8 @@ class WeatherService {
         this.requestTimeout = options.requestTimeout || 15000; // 15 seconds
         this.mockData = options.mockData || false;
 
-        // Ensure cache directory exists
-        if (!fs.existsSync(this.cacheDir)) {
-            fs.mkdirSync(this.cacheDir, { recursive: true });
-        }
+        // The cache folder is created on first write (ensureCacheDir), not here,
+        // so constructing a service touches nothing on disk.
 
         // WMO Weather interpretation codes
         this.weatherCodes = {
@@ -75,6 +73,11 @@ class WeatherService {
             description: 'Unknown',
             icon: 'unknown'
         };
+    }
+
+    /** Create the cache folder right before a write; constructors never do. */
+    ensureCacheDir() {
+        fs.mkdirSync(this.cacheDir, { recursive: true });
     }
 
     /**
@@ -124,6 +127,7 @@ class WeatherService {
         const cacheFile = this.getCacheFilePath();
 
         try {
+            this.ensureCacheDir();
             fs.writeFileSync(cacheFile, JSON.stringify(data, null, 2));
             return true;
         } catch (error) {

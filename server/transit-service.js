@@ -30,9 +30,13 @@ class TransitService {
         this.requestTimeout = options.requestTimeout || 15000;
         this.useFixtures = options.useFixtures || false; // force fixtures even if keys are set (tests/preview)
 
-        if (!fs.existsSync(this.cacheDir)) {
-            fs.mkdirSync(this.cacheDir, { recursive: true });
-        }
+        // The cache folder is created on first write (ensureCacheDir), not here,
+        // so constructing a service touches nothing on disk.
+    }
+
+    /** Create the cache folder right before a write; constructors never do. */
+    ensureCacheDir() {
+        fs.mkdirSync(this.cacheDir, { recursive: true });
     }
 
     // ---- cache helpers (one file per source) ----
@@ -60,6 +64,7 @@ class TransitService {
 
     saveCachedData(sourceName, data) {
         try {
+            this.ensureCacheDir();
             fs.writeFileSync(this.getCacheFilePath(sourceName), JSON.stringify(data));
         } catch (error) {
             console.warn(`Failed to save transit ${sourceName} cache: ${error.message}`);

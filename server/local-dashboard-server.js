@@ -44,7 +44,7 @@ class LocalDashboardServer {
         this.kindleIp = String(options.kindleIp ?? config.KINDLE_IP ?? '').trim();
 
         // Long-lived services so weather/calendar caches persist across requests
-        this.services = createServices({ mockData: false });
+        this.services = createServices({ mockData: false, cacheRoot: options.cacheRoot });
 
         // Pi->BYOS leg watchdog — the Kindle-side staleness alert can't see
         // this failure mode (the Kindle keeps polling happily while the Pi

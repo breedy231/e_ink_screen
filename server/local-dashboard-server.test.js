@@ -10,6 +10,9 @@
  */
 
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { createServices } = require('./generate');
 const config = require('./config');
 const LocalDashboardServer = require('./local-dashboard-server');
 
@@ -53,26 +56,30 @@ config.KINDLE_IP = ''; // legacy any-caller hold ack unless a test passes kindle
 config.TRMNL_SLOT_MINUTES = 15;
 
 function restore() {
+    fs.rmSync(CACHE_ROOT, { recursive: true, force: true });
     Date.now = realDateNow;
     config.TRMNL_MODE = realTrmnlMode;
     config.TRMNL_SLOT_MINUTES = realSlotMinutes;
     config.KINDLE_IP = realKindleIp;
 }
 
+// Every server built here keeps its caches under one throwaway root, never the
+// real cache/ tree. Removed at the end of the run (see restore()).
+const CACHE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-server-test-'));
+const REPO_CACHE = path.join(__dirname, '..', 'cache');
+
 function makeServer(options = {}) {
-    // The services built by the constructor create their cache directories
-    // (cache/...) on construction. Nothing in this test needs them, so make
-    // the real cache/ tree untouchable for the duration of the constructor.
-    const realMkdirSync = fs.mkdirSync;
-    fs.mkdirSync = () => {};
-    let server;
-    try {
-        server = new LocalDashboardServer({ port: 3999, host: '127.0.0.1', layout: 'wild-swiss', cacheTimeout: 60000, ...options });
-    } finally {
-        fs.mkdirSync = realMkdirSync;
-    }
+    const server = new LocalDashboardServer({
+        port: 3999, host: '127.0.0.1', layout: 'wild-swiss', cacheTimeout: 60000,
+        cacheRoot: path.join(CACHE_ROOT, 'server'), ...options
+    });
     server.log = () => {};
     return server;
+}
+
+// Entries of the real <repo>/cache, or null when it does not exist.
+function listRepoCache() {
+    return fs.existsSync(REPO_CACHE) ? fs.readdirSync(REPO_CACHE).sort() : null;
 }
 
 function fakeRes() {
@@ -262,6 +269,100 @@ async function main() {
         s.log = (message, level) => lines.push(`${level || 'INFO'}: ${message}`);
         s.warnIfKindleIpUnset();
         assertEquals(lines.length, 0, 'no WARN when KINDLE_IP is set');
+    }
+
+    // ---- cache folders are created on first write, not on construction ----
+
+    console.log('\nTest 3e: constructing services creates no folders');
+    {
+        const before = listRepoCache();
+        const root = path.join(CACHE_ROOT, 'ctor');
+        fs.mkdirSync(root);
+        const services = createServices({ cacheRoot: root });
+        createServices(); // no root: the default paths must not be created either
+        check(Object.keys(services).length >= 9, 'createServices built every service', Object.keys(services).join(','));
+        assertEquals(fs.readdirSync(root).length, 0, 'nothing created under the given cache root');
+        assertEquals(JSON.stringify(listRepoCache()), JSON.stringify(before), 'the real <repo>/cache is untouched');
+
+        const missingRoot = path.join(CACHE_ROOT, 'never-created');
+        makeServer({ cacheRoot: missingRoot });
+        assertEquals(fs.existsSync(missingRoot), false, 'LocalDashboardServer with a cacheRoot creates nothing');
+        assertEquals(JSON.stringify(listRepoCache()), JSON.stringify(before), 'and the real <repo>/cache is still untouched');
+    }
+
+    console.log('\nTest 3f: cacheRoot moves every cache path; no root keeps today\'s defaults');
+    {
+        const root = path.join(CACHE_ROOT, 'paths');
+        const s = createServices({ cacheRoot: root });
+        for (const name of ['weather', 'calendar', 'transit', 'todoist', 'fitness', 'rss', 'horoscope']) {
+            assertEquals(s[name].cacheDir, root, `${name} cacheDir is the root`);
+        }
+        assertEquals(s.trmnl.cacheDir, path.join(root, 'trmnl'), 'trmnl cacheDir is <root>/trmnl');
+        assertEquals(s.pokemon.cacheDir, path.join(root, 'pokemon'), 'pokemon cacheDir is <root>/pokemon');
+        assertEquals(s.pokemon.selector.historyFile, path.join(root, 'pokemon-history.json'), 'pokemon history file moves with the root');
+
+        const d = createServices();
+        const repoCache = path.join(__dirname, '..', 'cache');
+        for (const name of ['weather', 'calendar', 'transit', 'todoist', 'fitness', 'rss', 'horoscope']) {
+            assertEquals(d[name].cacheDir, repoCache, `default ${name} cacheDir is cache/`);
+        }
+        assertEquals(d.trmnl.cacheDir, path.join(repoCache, 'trmnl'), 'default trmnl cacheDir is cache/trmnl');
+        assertEquals(d.pokemon.cacheDir, path.join(repoCache, 'pokemon'), 'default pokemon cacheDir is cache/pokemon');
+        assertEquals(d.pokemon.selector.historyFile, path.join(repoCache, 'pokemon-history.json'), 'default history file is cache/pokemon-history.json');
+    }
+
+    console.log('\nTest 3g: a service creates its folder on its first successful fetch');
+    {
+        const root = path.join(CACHE_ROOT, 'first-write', 'nested');
+        const { calendar } = createServices({ cacheRoot: root });
+        calendar.calendarUrl = 'http://127.0.0.1:1/not-fetched.ics';
+        calendar.fetchCalendarData = async () => ({ events: [], _source: 'api', _timestamp: Date.now() });
+        const data = await calendar.getCalendarData();
+        assertEquals(data._source, 'api', 'the (stubbed) fetch succeeded');
+        check(fs.existsSync(path.join(root, 'calendar_cache.json')), 'folder and cache file appear under the root');
+        assertEquals((await calendar.getCalendarData())._source, 'cache', 'and the next call reads that cache');
+    }
+
+    console.log('\nTest 3h: a missing cache root reads through the fallback chain without throwing');
+    {
+        const root = path.join(CACHE_ROOT, 'missing-root');
+        const s = createServices({ cacheRoot: root });
+        const quiet = console.warn;
+        console.warn = () => {};
+        try {
+            // Plain read paths on every service that has them.
+            for (const name of ['calendar', 'todoist', 'fitness', 'rss']) {
+                check(typeof s[name].isCacheValid === 'function' && typeof s[name].loadCachedData === 'function', `${name}: has cache read methods`);
+                assertEquals(s[name].isCacheValid(), false, `${name}: no valid cache, no throw`);
+                assertEquals(s[name].loadCachedData(), null, `${name}: nothing cached, no throw`);
+            }
+            assertEquals(s.transit.loadCachedData('bus'), null, 'transit: nothing cached, no throw');
+            check(s.trmnl.hasCache() === false && s.trmnl.isCacheValid() === false, 'trmnl: no cache, no throw');
+            assertEquals(await s.pokemon.cleanOldSprites(), 0, 'pokemon cleanOldSprites returns 0');
+
+            // Whole chains, offline: unreachable sources fall to fixtures/empty/null.
+            s.calendar.calendarUrl = 'http://127.0.0.1:1/x.ics';
+            s.calendar.fetchCalendarData = async () => { throw new Error('offline'); };
+            assertEquals((await s.calendar.getCalendarData())._source, 'mock', 'calendar: fetch failure falls to mock');
+            s.todoist.useFixtures = true;
+            assertEquals((await s.todoist.getTodoistData()).source, 'fixture', 'todoist: fixture');
+            s.fitness.useFixtures = true;
+            assertEquals((await s.fitness.getFitnessData()).source, 'fixture', 'fitness: fixture');
+            s.rss.digestUrl = 'http://127.0.0.1:1/last_digest.json';
+            s.rss.requestTimeout = 500;
+            assertEquals((await s.rss.getRssData()).source, 'fixture', 'rss: dead digest URL falls to fixture');
+            s.horoscope.useFixtures = true;
+            check(await s.horoscope.getHoroscopeData(new Date()), 'horoscope: fixture');
+            s.trmnl.baseUrl = 'http://127.0.0.1:1';
+            s.trmnl.deviceMac = 'AA:BB:CC:DD:EE:FF';
+            s.trmnl.apiKey = 'test';
+            s.trmnl.requestTimeout = 500;
+            assertEquals(await s.trmnl.getFormattedTrmnl(), null, 'trmnl: unreachable BYOS and no cache gives null');
+        } finally {
+            console.warn = quiet;
+        }
+        check(!fs.existsSync(path.join(root, 'trmnl', 'screen.png')), 'a failed fetch left no screen behind');
+        check(!fs.existsSync(path.join(root, 'calendar_cache.json')), 'a failed calendar fetch cached nothing');
     }
 
     // ---- cache key --------------------------------------------------------

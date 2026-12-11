@@ -27,9 +27,13 @@ class FitnessService {
         this.requestTimeout = options.requestTimeout || 30000;
         this.useFixtures = options.useFixtures || false;
 
-        if (!fs.existsSync(this.cacheDir)) {
-            fs.mkdirSync(this.cacheDir, { recursive: true });
-        }
+        // The cache folder is created on first write (ensureCacheDir), not here,
+        // so constructing a service touches nothing on disk.
+    }
+
+    /** Create the cache folder right before a write; constructors never do. */
+    ensureCacheDir() {
+        fs.mkdirSync(this.cacheDir, { recursive: true });
     }
 
     getCacheFilePath() {
@@ -55,6 +59,7 @@ class FitnessService {
 
     saveCachedData(data) {
         try {
+            this.ensureCacheDir();
             fs.writeFileSync(this.getCacheFilePath(), JSON.stringify(data));
         } catch (error) {
             console.warn(`Failed to save fitness cache: ${error.message}`);

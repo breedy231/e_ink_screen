@@ -78,14 +78,35 @@ async function runTests() {
     assert(formattedError.hasSprite === false, 'Error state correctly indicates no sprite');
     console.log();
 
-    // Test 6: Cache directory creation
+    // Test 6: Cache directory is created on first write, not on construction
     console.log('Test 6: Cache Directory Initialization');
-    const tempCacheDir = path.join(__dirname, '..', 'cache', 'pokemon_test_temp');
+    const tempCacheDir = path.join(require('os').tmpdir(), `pokemon_test_temp_${process.pid}`);
     if (fs.existsSync(tempCacheDir)) {
         fs.rmSync(tempCacheDir, { recursive: true });
     }
-    new PokemonService({ cacheDir: tempCacheDir });
-    assert(fs.existsSync(tempCacheDir), 'Cache directory created automatically');
+    const lazyService = new PokemonService({ cacheDir: tempCacheDir });
+    assert(!fs.existsSync(tempCacheDir), 'Constructing the service creates no directory');
+    assertEquals(await lazyService.cleanOldSprites(), 0, 'cleanOldSprites on a missing directory returns 0');
+    assert(!fs.existsSync(tempCacheDir), 'Reading does not create the directory either');
+
+    // The sprite download is a stream, not a writeFileSync: stub https.get so
+    // no network is used, and check the folder appears with the file.
+    const https = require('https');
+    const { PassThrough } = require('stream');
+    const realGet = https.get;
+    https.get = (url, callback) => {
+        const body = new PassThrough();
+        const response = Object.assign(body, { statusCode: 200 });
+        setImmediate(() => { callback(response); body.end(Buffer.from('fake png bytes')); });
+        return { on() { return this; } };
+    };
+    try {
+        const spritePath = await lazyService.downloadSprite(25);
+        assert(fs.existsSync(tempCacheDir), 'First sprite download creates the directory');
+        assert(fs.existsSync(spritePath), 'and writes the sprite into it');
+    } finally {
+        https.get = realGet;
+    }
     fs.rmSync(tempCacheDir, { recursive: true });
     console.log();
 

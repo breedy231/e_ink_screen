@@ -39,9 +39,13 @@ class TrmnlService {
 
         this._lastFailureAt = 0;
 
-        if (!fs.existsSync(this.cacheDir)) {
-            fs.mkdirSync(this.cacheDir, { recursive: true });
-        }
+        // The cache folder is created on first write (ensureCacheDir), not here,
+        // so constructing a service touches nothing on disk.
+    }
+
+    /** Create the cache folder right before a write; constructors never do. */
+    ensureCacheDir() {
+        fs.mkdirSync(this.cacheDir, { recursive: true });
     }
 
     isConfigured() {
@@ -71,6 +75,7 @@ class TrmnlService {
 
     saveMeta(meta) {
         try {
+            this.ensureCacheDir();
             fs.writeFileSync(this.getMetaPath(), JSON.stringify(meta));
         } catch (error) {
             console.warn(`Failed to save TRMNL meta: ${error.message}`);
@@ -157,6 +162,7 @@ class TrmnlService {
                     }
 
                     try {
+                        this.ensureCacheDir();
                         fs.writeFileSync(tempPath, buffer);
                         fs.renameSync(tempPath, this.getScreenPath());
                         resolve(this.getScreenPath());
@@ -194,6 +200,7 @@ class TrmnlService {
         ctx.fillText('TRMNL (mock)', width / 2, height / 2);
 
         const mockPath = path.join(this.cacheDir, 'mock-screen.png');
+        this.ensureCacheDir();
         fs.writeFileSync(mockPath, canvas.toBuffer('image/png'));
 
         return {

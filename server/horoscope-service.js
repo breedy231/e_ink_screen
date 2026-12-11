@@ -104,9 +104,13 @@ class HoroscopeService {
         // re-fetching a ~1 MB feed on every BYOS poll while the item is late.
         this._lastMissAt = 0;
 
-        if (!fs.existsSync(this.cacheDir)) {
-            fs.mkdirSync(this.cacheDir, { recursive: true });
-        }
+        // The cache folder is created on first write (ensureCacheDir), not here,
+        // so constructing a service touches nothing on disk.
+    }
+
+    /** Create the cache folder right before a write; constructors never do. */
+    ensureCacheDir() {
+        fs.mkdirSync(this.cacheDir, { recursive: true });
     }
 
     getCacheFilePath() {
@@ -125,6 +129,7 @@ class HoroscopeService {
         // Temp + rename: a torn write must not fall through to the fixture.
         const file = this.getCacheFilePath();
         try {
+            this.ensureCacheDir();
             fs.writeFileSync(`${file}.tmp`, JSON.stringify(data));
             fs.renameSync(`${file}.tmp`, file);
         } catch (error) {

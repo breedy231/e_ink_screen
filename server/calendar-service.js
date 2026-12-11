@@ -20,10 +20,13 @@ class CalendarService {
         this.cacheTimeout = options.cacheTimeout || 15 * 60 * 1000; // 15 minutes
         this.mockData = options.mockData || false;
 
-        // Ensure cache directory exists
-        if (!fs.existsSync(this.cacheDir)) {
-            fs.mkdirSync(this.cacheDir, { recursive: true });
-        }
+        // The cache folder is created on first write (ensureCacheDir), not here,
+        // so constructing a service touches nothing on disk.
+    }
+
+    /** Create the cache folder right before a write; constructors never do. */
+    ensureCacheDir() {
+        fs.mkdirSync(this.cacheDir, { recursive: true });
     }
 
     getCacheFilePath() {
@@ -52,6 +55,7 @@ class CalendarService {
 
     saveCachedData(data) {
         try {
+            this.ensureCacheDir();
             fs.writeFileSync(this.getCacheFilePath(), JSON.stringify(data));
         } catch (error) {
             console.warn(`Failed to save calendar cache: ${error.message}`);
