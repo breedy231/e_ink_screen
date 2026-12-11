@@ -1,4 +1,3 @@
-- server/trmnl-service.test.js:151 the slow-render case failed once in a reviewer's full `npm test` run ("Cannot read properties of null (reading 'source')") and passed standalone for me; possible timing flake.
 
 - scripts/backup-byos-db.sh:23 `${BYOS_BACKUP_DIR:-...}` passes a whitespace-only or `.` value through; `mkdir -p` makes a stray dir and prune-backups.py now refuses (exit 2). Also line 74: prune exit 1/2 now fails the whole job under `set -e` although the snapshot was written.
 
@@ -8,3 +7,4 @@
 - scripts/backup-byos-db.sh:~90 on DST fall-back the repeated 01:xx hour can produce an identical `byos-YYYYMMDD-HHMMSS` name, so `mv` overwrites an earlier snapshot (seen by review, not reproduced).
 - NIGHT_SHIFT.md:29,32 say CI has "no Pillow" and "nothing runs Python tests"; after spec 11 CI installs server/requirements.txt and runs `unittest discover -s server -p "test_*.py"`. Update those lines (night agent does not edit its own rules file).
 - server/pokemon-selector.js:137 `_loadHistory()` creates the history folder on a plain read (no history file yet), so a read under a cacheRoot creates the root; add an existsSync guard (spec 13 left the selector alone).
+- server/trmnl-service.js:~142 `downloadImage` reuses `requestTimeout` (15s in production, 100ms in the slow-render test) as the image socket idle timeout; harmless today, but a tight value could fail a background fetch that already finished rendering (spec 14 saw no such race, so left alone).
