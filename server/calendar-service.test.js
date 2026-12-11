@@ -321,6 +321,139 @@ async function main() {
         ]), new Date('2026-11-01T16:00:00Z'));
         check(names(out.today).join('|') === 'allday|timed', 'all-day first', names(out.today).join('|'));
     }
+
+    // ---- all-day events are cached as a date, not a midnight instant (spec 15) ----
+
+    console.log('\nTest 14: mapEvents (pure) keeps the old shape and adds date keys for all-day events only');
+    {
+        const service = makeService();
+        const vevents = [
+            { type: 'VEVENT', summary: 'Xmas', start: new Date(2026, 11, 25), end: new Date(2026, 11, 26), datetype: 'date' },
+            { type: 'VEVENT', summary: 'Trip', start: new Date(2026, 11, 26), end: new Date(2026, 11, 28), datetype: 'date' },
+            { type: 'VEVENT', start: new Date('2026-12-24T19:00:00-06:00'), end: new Date('2026-12-24T20:00:00-06:00'), datetype: 'date-time' }
+        ];
+        const [xmas, trip, timedEv] = service.mapEvents(vevents);
+        assertEquals(xmas.startDate, '2026-12-25', 'one-day event: startDate is its date');
+        assertEquals(xmas.endDate, '2026-12-26', 'one-day event: endDate is the exclusive end date');
+        assertEquals(trip.startDate + '..' + trip.endDate, '2026-12-26..2026-12-28', 'multi-day event keeps its exclusive end');
+        assertEquals(xmas.allDay, true, 'allDay is set');
+        assertEquals(xmas.start, new Date(2026, 11, 25).toISOString(), 'start is still the old ISO instant');
+        assertEquals(xmas.end, new Date(2026, 11, 26).toISOString(), 'end is still the old ISO instant');
+        assertEquals(timedEv.allDay, false, 'timed event is not all-day');
+        assertEquals(timedEv.summary, 'Untitled', 'missing summary becomes Untitled, as before');
+        check(!('startDate' in timedEv) && !('endDate' in timedEv), 'timed events get no date keys');
+        assertEquals(timedEv.start, '2026-12-25T01:00:00.000Z', 'timed start is unchanged');
+    }
+
+    console.log('\nTest 15: fetchCalendarData maps what node-ical returns');
+    {
+        const ical = require('node-ical');
+        const realFromURL = ical.async.fromURL;
+        ical.async.fromURL = async () => ({
+            a: { type: 'VEVENT', summary: 'Xmas', start: new Date(2026, 11, 25), end: new Date(2026, 11, 26), datetype: 'date' },
+            b: { type: 'VTIMEZONE', tzid: 'x' }
+        });
+        try {
+            const data = await makeService().fetchCalendarData();
+            assertEquals(data.events.length, 1, 'non-VEVENT entries are dropped');
+            assertEquals(data.events[0].startDate, '2026-12-25', 'the mapped event carries its date key');
+            assertEquals(data._source, 'api', 'source is api');
+        } finally {
+            ical.async.fromURL = realFromURL;
+        }
+    }
+
+    // Writer and reader run in separate processes so the zone really differs.
+    const { spawnSync } = require('child_process');
+    const CHILD_PRELUDE = `const CalendarService = require(${JSON.stringify(path.join(__dirname, 'calendar-service'))});
+        const svc = new CalendarService({ calendarUrl: 'x', timezone: 'America/Chicago', cacheDir: ${JSON.stringify(os.tmpdir())} });`;
+    function writeCacheUnder(zone, specs) {
+        // specs: [{ summary, y, m, d, endY, endM, endD }] all-day, built as node-ical does.
+        const script = CHILD_PRELUDE + `
+            const specs = ${JSON.stringify(specs)};
+            const events = svc.mapEvents(specs.map((s) => ({ type: 'VEVENT', summary: s.summary, datetype: 'date',
+                start: new Date(s.y, s.m - 1, s.d), end: new Date(s.endY, s.endM - 1, s.endD) })));
+            process.stdout.write(JSON.stringify({ events, _source: 'api', _timestamp: 1 }));`;
+        const r = spawnSync(process.execPath, ['-e', script], { env: { ...process.env, TZ: zone }, encoding: 'utf8' });
+        if (r.status !== 0) throw new Error(`writer under ${zone} failed: ${r.stderr}`);
+        return r.stdout;
+    }
+    function readCacheUnder(zone, cacheJson, nowIso) {
+        const script = CHILD_PRELUDE + `
+            const data = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            process.stdout.write(JSON.stringify(svc.formatForDashboard(data, new Date(${JSON.stringify(nowIso)}))));`;
+        const r = spawnSync(process.execPath, ['-e', script], { env: { ...process.env, TZ: zone }, input: cacheJson, encoding: 'utf8' });
+        if (r.status !== 0) throw new Error(`reader under ${zone} failed: ${r.stderr}`);
+        return JSON.parse(r.stdout);
+    }
+    const XMAS = [{ summary: 'Xmas', y: 2026, m: 12, d: 25, endY: 2026, endM: 12, endD: 26 }];
+    const NOON_DEC_25 = '2026-12-25T18:00:00Z'; // Fri Dec 25, noon CST
+    const NOON_DEC_20 = '2026-12-20T18:00:00Z'; // Sun Dec 20, noon CST
+
+    console.log('\nTest 16: the day does not shift when the cache is read under another time zone');
+    for (const [writer, reader] of [['America/Chicago', 'America/Chicago'], ['UTC', 'America/Chicago'], ['America/Chicago', 'UTC'], ['Asia/Tokyo', 'America/Chicago'], ['Pacific/Honolulu', 'UTC']]) {
+        const cache = writeCacheUnder(writer, XMAS);
+        const onTheDay = readCacheUnder(reader, cache, NOON_DEC_25);
+        assertEquals(names(onTheDay.today).join('|'), 'Xmas', `written ${writer}, read ${reader}: Fri Dec 25 is today`);
+        assertEquals(names(onTheDay.tomorrow).join('|'), '', `written ${writer}, read ${reader}: not also tomorrow`);
+        const eve = readCacheUnder(reader, cache, '2026-12-24T18:00:00Z');
+        assertEquals(names(eve.tomorrow).join('|'), 'Xmas', `written ${writer}, read ${reader}: Thu Dec 24 sees it as tomorrow`);
+        assertEquals(names(eve.today).join('|'), '', `written ${writer}, read ${reader}: not today on Dec 24`);
+        const ahead = readCacheUnder(reader, cache, NOON_DEC_20);
+        assertEquals(ahead.upcoming.map((e) => e.time).join('|'), 'Fri, Dec 25', `written ${writer}, read ${reader}: upcoming label is Fri, Dec 25`);
+    }
+
+    console.log('\nTest 17: a multi-day all-day event (feed end exclusive) covers exactly its days (written under UTC, read in Chicago)');
+    {
+        const cache = writeCacheUnder('UTC', [{ summary: 'Trip', y: 2026, m: 12, d: 26, endY: 2026, endM: 12, endD: 28 }]);
+        const day = (iso) => readCacheUnder('America/Chicago', cache, iso);
+        assertEquals(names(day('2026-12-25T18:00:00Z').tomorrow).join('|'), 'Trip', 'Fri Dec 25: starts tomorrow');
+        assertEquals(names(day('2026-12-26T18:00:00Z').today).join('|'), 'Trip', 'Sat Dec 26: today');
+        assertEquals(names(day('2026-12-27T18:00:00Z').today).join('|'), 'Trip', 'Sun Dec 27: today');
+        const mon = day('2026-12-28T18:00:00Z');
+        assertEquals(names(mon.today).concat(names(mon.tomorrow), names(mon.upcoming)).join('|'), '', 'Mon Dec 28 (exclusive end): gone');
+    }
+
+    console.log('\nTest 18: an old cache file without startDate/endDate still loads, as before');
+    {
+        const service = makeService();
+        const old = input([dayEv('old format', 2026, 12, 25, 2026, 12, 26), dayEv('old multi', 2026, 12, 26, 2026, 12, 28)]);
+        check(!('startDate' in old.events[0]), 'fixture really has no date keys');
+        const out = service.formatForDashboard(old, new Date(NOON_DEC_25));
+        assertEquals(names(out.today).join('|'), 'old format', 'old-format event lands on its day (same zone)');
+        const later = service.formatForDashboard(old, new Date('2026-12-27T18:00:00Z'));
+        assertEquals(names(later.today).join('|'), 'old multi', 'old-format multi-day event still covers its days');
+        const ahead = service.formatForDashboard(old, new Date(NOON_DEC_20));
+        assertEquals(ahead.upcoming.map((e) => e.time).join('|'), 'Fri, Dec 25|Sat, Dec 26', 'old-format upcoming labels unchanged');
+    }
+
+    console.log('\nTest 19: upcoming sorts an all-day event by its Chicago midnight, not UTC midnight');
+    {
+        const service = makeService();
+        const events = service.mapEvents([
+            { type: 'VEVENT', summary: 'Xmas all-day', start: new Date(2026, 11, 25), end: new Date(2026, 11, 26), datetype: 'date' },
+            { type: 'VEVENT', summary: 'Eve 7pm', start: new Date('2026-12-25T01:00:00Z'), end: new Date('2026-12-25T02:00:00Z'), datetype: 'date-time' }
+        ]);
+        const out = service.formatForDashboard({ events, _source: 'api', _timestamp: 1 }, new Date('2026-12-20T18:00:00Z'));
+        assertEquals(names(out.upcoming).join('|'), 'Eve 7pm|Xmas all-day', 'Dec 24 7 pm (Chicago) comes before the Dec 25 all-day event');
+        const oldFormat = service.formatForDashboard(input([dayEv('Xmas all-day', 2026, 12, 25, 2026, 12, 26), ev('Eve 7pm', '2026-12-25T01:00:00Z', '2026-12-25T02:00:00Z')]), new Date('2026-12-20T18:00:00Z'));
+        assertEquals(names(oldFormat.upcoming).join('|'), 'Eve 7pm|Xmas all-day', 'same for an old-format cache');
+        const sameDay = service.formatForDashboard({ events: service.mapEvents([
+            { type: 'VEVENT', summary: 'b all-day', start: new Date(2026, 11, 26), end: new Date(2026, 11, 27), datetype: 'date' },
+            { type: 'VEVENT', summary: 'a all-day', start: new Date(2026, 11, 25), end: new Date(2026, 11, 26), datetype: 'date' }
+        ]), _source: 'api', _timestamp: 1 }, new Date('2026-12-20T18:00:00Z'));
+        assertEquals(names(sameDay.upcoming).join('|'), 'a all-day|b all-day', 'all-day events sort by their date');
+    }
+
+    console.log('\nTest 20: a timed event at 11:30 pm Chicago is unchanged');
+    {
+        const service = makeService();
+        const out = service.formatForDashboard({ events: service.mapEvents([
+            { type: 'VEVENT', summary: 'late', start: new Date('2026-12-26T05:30:00Z'), end: new Date('2026-12-26T06:30:00Z'), datetype: 'date-time' }
+        ]), _source: 'api', _timestamp: 1 }, new Date('2026-12-25T18:00:00Z'));
+        assertEquals(names(out.today).join('|'), 'late', 'Fri Dec 25 11:30 pm CST is still today');
+    }
+
 }
 
 main().then(() => {

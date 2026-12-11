@@ -115,6 +115,70 @@ function runTests() {
         assert(!next.stale, 'background fetch landing clears it');
     }
 
+    console.log('\nA failed send re-arms, at most 3 attempts per episode:');
+    {
+        const s = new TrmnlStalenessAlertState({ thresholdMs: 30 * MIN });
+        const bad = { source: 'expired-cache', fetchedAt: T0 };
+        s.evaluate(bad, T0 + 5 * MIN);
+        assert(s.evaluate(bad, T0 + 40 * MIN).notify, 'attempt 1 fires');
+        assert(s.sendFailed(s.retry.id) === true, 'failure 1 re-arms');
+        assert(s.evaluate(bad, T0 + 45 * MIN).notify, 'attempt 2 fires');
+        assert(s.sendFailed(s.retry.id) === true, 'failure 2 re-arms');
+        assert(s.evaluate(bad, T0 + 50 * MIN).notify, 'attempt 3 fires');
+        assert(s.sendFailed(s.retry.id) === false, 'failure 3 does not re-arm');
+        assert(!s.evaluate(bad, T0 + 55 * MIN).notify, 'latched until the episode ends');
+    }
+
+    console.log('\nSuccess after a failure latches normally:');
+    {
+        const s = new TrmnlStalenessAlertState({ thresholdMs: 30 * MIN });
+        const bad = { source: 'expired-cache', fetchedAt: T0 };
+        s.evaluate(bad, T0 + 5 * MIN);
+        s.evaluate(bad, T0 + 40 * MIN);
+        s.sendFailed(s.retry.id);
+        assert(s.evaluate(bad, T0 + 45 * MIN).notify, 'retry fires');
+        assert(!s.evaluate(bad, T0 + 50 * MIN).notify, 'no repeat once it got through');
+    }
+
+    console.log('\nTry count resets when BYOS recovers:');
+    {
+        const s = new TrmnlStalenessAlertState({ thresholdMs: 30 * MIN });
+        const bad = { source: 'expired-cache', fetchedAt: T0 };
+        s.evaluate(bad, T0 + 5 * MIN);
+        for (const m of [40, 45, 50]) { s.evaluate(bad, T0 + m * MIN); s.sendFailed(s.retry.id); }
+        s.evaluate({ source: 'api', fetchedAt: T0 + 60 * MIN }, T0 + 60 * MIN);
+        const bad2 = { source: 'expired-cache', fetchedAt: T0 + 60 * MIN };
+        s.evaluate(bad2, T0 + 70 * MIN);
+        assert(s.evaluate(bad2, T0 + 110 * MIN).notify, 'new episode alerts');
+        assert(s.sendFailed(s.retry.id) === true, 'with a fresh 3 tries');
+    }
+
+    console.log('\nsendFailed is a no-op when BYOS recovered mid-send:');
+    {
+        const s = new TrmnlStalenessAlertState({ thresholdMs: 30 * MIN });
+        assert(s.sendFailed(s.retry.id) === false, 'nothing pending -> no re-arm');
+        const bad = { source: 'expired-cache', fetchedAt: T0 };
+        s.evaluate(bad, T0 + 5 * MIN);
+        s.evaluate(bad, T0 + 40 * MIN);
+        s.evaluate({ source: 'api', fetchedAt: T0 + 41 * MIN }, T0 + 41 * MIN);
+        assert(s.sendFailed(s.retry.id) === false, 'late failure after recovery does not re-arm');
+    }
+
+    console.log('\nA late failure from a previous episode never re-arms a new one:');
+    {
+        const s = new TrmnlStalenessAlertState({ thresholdMs: 30 * MIN });
+        const bad = { source: 'expired-cache', fetchedAt: T0 };
+        s.evaluate(bad, T0 + 5 * MIN);
+        const old = s.evaluate(bad, T0 + 40 * MIN);
+        s.evaluate({ source: 'api', fetchedAt: T0 + 41 * MIN }, T0 + 41 * MIN);
+        const bad2 = { source: 'expired-cache', fetchedAt: T0 + 41 * MIN };
+        s.evaluate(bad2, T0 + 50 * MIN);
+        const fresh = s.evaluate(bad2, T0 + 90 * MIN);
+        assert(old.notify && fresh.notify, 'both episodes alerted');
+        assert(s.sendFailed(old.sendId) === false, 'episode A failure arriving late is ignored');
+        assert(s.sendFailed(fresh.sendId) === true, "episode B's own failure re-arms");
+    }
+
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     if (testsFailed > 0) process.exit(1);
 }

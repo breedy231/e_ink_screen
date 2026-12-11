@@ -6,9 +6,10 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const TrmnlService = require('./trmnl-service');
-const { generateDashboard } = require('./generate');
+const { generateDashboard, createServices } = require('./generate');
 
 let testsPassed = 0;
 let testsFailed = 0;
@@ -53,9 +54,13 @@ async function recordTrmnlPlacement(rotation, imagePath) {
     return placement;
 }
 
+// Every cache folder this file uses is a fresh private temp dir, so two runs
+// at once (a reviewer and the night shift, CI on one checkout) can never delete
+// each other's seeded files, and nothing is written under the real cache/.
+const tempDirs = [];
 function freshCacheDir(name) {
-    const dir = path.join(__dirname, '..', 'cache', `trmnl_test_${name}`);
-    if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `trmnl-test-${name}-`));
+    tempDirs.push(dir);
     return dir;
 }
 
@@ -112,13 +117,18 @@ async function runTests() {
     const { createCanvas: mkCanvas } = require('canvas');
     const slowPng = mkCanvas(10, 10).toBuffer('image/png');
     let displayHits = 0;
+    // The fake BYOS holds its /api/display answer until the test releases it,
+    // so "the render is slower than requestTimeout" is a fact, not a race
+    // between two timers.
+    let releaseRender;
+    const renderReleased = new Promise((resolve) => { releaseRender = resolve; });
     const slowServer = http.createServer((req, res) => {
         if (req.url === '/api/display') {
             displayHits++;
-            setTimeout(() => {
+            renderReleased.then(() => {
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ image_url: '/screen.png', refresh_rate: 900 }));
-            }, 600);
+            });
         } else {
             res.writeHead(200, { 'Content-Type': 'image/png' });
             res.end(slowPng);
@@ -139,14 +149,28 @@ async function runTests() {
         apiKey: 'test-key',
         cacheDir: slowDir,
         cacheTimeout: 60000,
-        requestTimeout: 100,
+        // The render is held until released, so this only has to be shorter than
+        // "forever". Generous because downloadImage reuses it as its socket idle
+        // timeout (see NIGHT_TODOS), and a loaded machine must not trip it.
+        requestTimeout: 400,
         renderTimeout: 5000
     });
     const first = await slowService.getFormattedTrmnl();
     assert(first.source === 'expired-cache', `Slow render serves the previous screen (got: ${first.source})`);
     const second = await slowService.getFormattedTrmnl();
     assert(second.source === 'expired-cache' && displayHits === 1, `Second call during the render doesn't re-hit BYOS (hits: ${displayHits})`);
-    await new Promise(resolve => setTimeout(resolve, 1000));
+    // Let the render finish, then wait for the service's own background fetch to
+    // land (a generous cap, not a fixed sleep), instead of guessing how long it takes.
+    const background = slowService._inflight;
+    assert(background, 'The render is still in flight after the previous screen was served');
+    releaseRender();
+    let capTimer;
+    const cap = new Promise((_, reject) => { capTimer = setTimeout(() => reject(new Error('background fetch did not land within 15s')), 15000); });
+    try {
+        await Promise.race([background, cap]);
+    } finally {
+        clearTimeout(capTimer);
+    }
     const third = await slowService.getFormattedTrmnl();
     assert(third.source === 'cache', `Background fetch landed in the cache (got: ${third.source})`);
     assert(third.fetchedAt > oldFetchedAt, 'fetchedAt advanced, so the staleness alert stays quiet');
@@ -176,7 +200,11 @@ async function runTests() {
 
     // Test 5: Full pipeline — generateDashboard('trmnl', {mockData:true}) produces a 600x800 canvas
     console.log('Test 5: Full Dashboard Pipeline (mock)');
-    const { canvas } = await generateDashboard('trmnl', { mockData: true });
+    const pipelineRoot = path.join(freshCacheDir('pipeline'), 'cache');
+    const { canvas } = await generateDashboard('trmnl', {
+        mockData: true,
+        services: createServices({ mockData: true, cacheRoot: pipelineRoot })
+    });
     assert(canvas.width === 600 && canvas.height === 800, `Canvas is 600x800 (got ${canvas.width}x${canvas.height})`);
     console.log();
 
@@ -226,12 +254,6 @@ async function runTests() {
     assert(placements.none.texts.length === 0, 'no strip on landscape (non-pre-rotated) screens');
     console.log();
 
-    // Cleanup test cache dirs
-    for (const name of ['mock', 'unconfigured', 'expired', 'reject', 'slow']) {
-        const dir = path.join(__dirname, '..', 'cache', `trmnl_test_${name}`);
-        if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true });
-    }
-
     // Summary
     console.log('═══════════════════════════════════════════\n');
     console.log(`Tests passed: ${testsPassed}`);
@@ -240,14 +262,16 @@ async function runTests() {
 
     if (testsFailed === 0) {
         console.log('✅ All tests passed!\n');
-        process.exit(0);
     } else {
         console.error('❌ Some tests failed!\n');
-        process.exit(1);
+        process.exitCode = 1; // the temp dirs are removed in the .finally below
     }
 }
 
 runTests().catch(error => {
     console.error('Test suite error:', error);
-    process.exit(1);
+    process.exitCode = 1;
+}).finally(() => {
+    for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
+    process.exit(process.exitCode || 0);
 });

@@ -54,35 +54,48 @@ function loadLayout(layoutName) {
  */
 function createServices(options = {}) {
     const mockData = options.mockData || false;
+    // cacheRoot (tests, previews) moves every cache under one folder, using the
+    // same layout as the defaults: <root>, <root>/trmnl, <root>/pokemon. Absent,
+    // nothing is passed and each service keeps its own default path.
+    const root = options.cacheRoot;
+    const dir = (sub) => (root ? { cacheDir: sub ? path.join(root, sub) : root } : {});
     return {
         weather: new WeatherService({
             latitude: config.LATITUDE,
             longitude: config.LONGITUDE,
             timezone: config.TIMEZONE,
-            mockData
+            mockData,
+            ...dir()
         }),
-        pokemon: new PokemonService({ mockData }),
+        pokemon: new PokemonService({
+            mockData,
+            ...dir('pokemon'),
+            ...(root ? { historyFile: path.join(root, 'pokemon-history.json') } : {})
+        }),
         calendar: new CalendarService({
             calendarUrl: config.CALENDAR_URL,
             timezone: config.TIMEZONE,
-            mockData
+            mockData,
+            ...dir()
         }),
         trmnl: new TrmnlService({
             baseUrl: config.TRMNL_BASE_URL,
             deviceMac: config.TRMNL_DEVICE_MAC,
             apiKey: config.TRMNL_API_KEY,
             cacheTimeout: config.TRMNL_CACHE_TTL_MS,
-            mockData
+            mockData,
+            ...dir('trmnl')
         }),
         transit: new TransitService({
             busApiKey: config.CTA_BUS_API_KEY,
             trainApiKey: config.CTA_TRAIN_API_KEY,
-            cacheTimeout: config.TRANSIT_CACHE_TTL_MS
+            cacheTimeout: config.TRANSIT_CACHE_TTL_MS,
+            ...dir()
         }),
-        todoist: new TodoistService({ useFixtures: mockData }),
-        fitness: new FitnessService({ useFixtures: mockData }),
-        rss: new RssService({ useFixtures: mockData }),
-        horoscope: new HoroscopeService({ useFixtures: mockData })
+        todoist: new TodoistService({ useFixtures: mockData, ...dir() }),
+        fitness: new FitnessService({ useFixtures: mockData, ...dir() }),
+        rss: new RssService({ useFixtures: mockData, ...dir() }),
+        horoscope: new HoroscopeService({ useFixtures: mockData, ...dir() })
     };
 }
 

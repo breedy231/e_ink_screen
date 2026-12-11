@@ -35,10 +35,8 @@ class PokemonService {
             timezone: options.timezone || config.TIMEZONE
         });
 
-        // Ensure cache directory exists
-        if (!fs.existsSync(this.cacheDir)) {
-            fs.mkdirSync(this.cacheDir, { recursive: true });
-        }
+        // The cache folder is created on first write (ensureCacheDir), not here,
+        // so constructing a service touches nothing on disk.
     }
 
     /**
@@ -82,6 +80,11 @@ class PokemonService {
         };
     }
 
+    /** Create the cache folder right before a write; constructors never do. */
+    ensureCacheDir() {
+        fs.mkdirSync(this.cacheDir, { recursive: true });
+    }
+
     /**
      * Get sprite file paths
      */
@@ -120,6 +123,10 @@ class PokemonService {
         if (fs.existsSync(paths.raw)) {
             return paths.raw;
         }
+
+        // The sprite is streamed to disk, not written with writeFileSync; make
+        // the folder first (a failure here rejects this async function).
+        this.ensureCacheDir();
 
         return new Promise((resolve, reject) => {
             https.get(url, (response) => {
@@ -281,6 +288,7 @@ class PokemonService {
      * Clean old cached sprites (keep last N days)
      */
     async cleanOldSprites(daysToKeep = 30) {
+        if (!fs.existsSync(this.cacheDir)) return 0; // nothing cached yet
         const files = fs.readdirSync(this.cacheDir);
         const cutoffTime = Date.now() - (daysToKeep * 24 * 60 * 60 * 1000);
         let cleaned = 0;

@@ -10,6 +10,9 @@
  */
 
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { createServices } = require('./generate');
 const config = require('./config');
 const LocalDashboardServer = require('./local-dashboard-server');
 
@@ -47,29 +50,36 @@ Date.now = () => now;
 
 const realTrmnlMode = config.TRMNL_MODE;
 const realSlotMinutes = config.TRMNL_SLOT_MINUTES;
+const realKindleIp = config.KINDLE_IP;
 config.TRMNL_MODE = 'off';
+config.KINDLE_IP = ''; // legacy any-caller hold ack unless a test passes kindleIp
 config.TRMNL_SLOT_MINUTES = 15;
 
 function restore() {
+    fs.rmSync(CACHE_ROOT, { recursive: true, force: true });
     Date.now = realDateNow;
     config.TRMNL_MODE = realTrmnlMode;
     config.TRMNL_SLOT_MINUTES = realSlotMinutes;
+    config.KINDLE_IP = realKindleIp;
 }
 
-function makeServer() {
-    // The services built by the constructor create their cache directories
-    // (cache/...) on construction. Nothing in this test needs them, so make
-    // the real cache/ tree untouchable for the duration of the constructor.
-    const realMkdirSync = fs.mkdirSync;
-    fs.mkdirSync = () => {};
-    let server;
-    try {
-        server = new LocalDashboardServer({ port: 3999, host: '127.0.0.1', layout: 'wild-swiss', cacheTimeout: 60000 });
-    } finally {
-        fs.mkdirSync = realMkdirSync;
-    }
+// Every server built here keeps its caches under one throwaway root, never the
+// real cache/ tree. Removed at the end of the run (see restore()).
+const CACHE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-server-test-'));
+const REPO_CACHE = path.join(__dirname, '..', 'cache');
+
+function makeServer(options = {}) {
+    const server = new LocalDashboardServer({
+        port: 3999, host: '127.0.0.1', layout: 'wild-swiss', cacheTimeout: 60000,
+        cacheRoot: path.join(CACHE_ROOT, 'server'), ...options
+    });
     server.log = () => {};
     return server;
+}
+
+// Entries of the real <repo>/cache, or null when it does not exist.
+function listRepoCache() {
+    return fs.existsSync(REPO_CACHE) ? fs.readdirSync(REPO_CACHE).sort() : null;
 }
 
 function fakeRes() {
@@ -83,9 +93,13 @@ function fakeRes() {
     };
 }
 
-async function get(server, url, method = 'GET') {
+// remoteAddress, when given, becomes req.socket.remoteAddress (the real
+// connection peer). headers overrides the request headers.
+async function get(server, url, method = 'GET', remoteAddress, headers = {}) {
     const res = fakeRes();
-    await server.handleRequest({ url, method, headers: {} }, res);
+    const req = { url, method, headers };
+    if (remoteAddress !== undefined) req.socket = { remoteAddress };
+    await server.handleRequest(req, res);
     return res;
 }
 
@@ -155,6 +169,200 @@ async function main() {
         now += 1000;
         assertEquals(text(await get(s, '/api/hold')), '1', 'Kindle asks again: held');
         assertEquals(text(await get(s, '/api/hold/status')), 'acked', 'new hold is acked after the Kindle asks');
+    }
+
+    console.log('\nTest 3b: only the Kindle\'s address acknowledges a hold (KINDLE_IP set)');
+    {
+        const KINDLE = '192.0.2.10';
+        const OTHER = '192.0.2.11';
+        now = BASE;
+
+        // other address: still answers 1, never acknowledges
+        let s = makeServer({ kindleIp: KINDLE });
+        await get(s, '/hold');
+        now = BASE + 1000;
+        assertEquals(text(await get(s, '/api/hold', 'GET', OTHER)), '1', 'other address: /api/hold still answers 1');
+        assertEquals(text(await get(s, '/api/hold/status')), 'waiting', 'other address: status stays waiting');
+
+        // then the Kindle
+        now = BASE + 2000;
+        assertEquals(text(await get(s, '/api/hold', 'GET', KINDLE)), '1', 'Kindle address: /api/hold answers 1');
+        assertEquals(text(await get(s, '/api/hold/status')), 'acked', 'Kindle address: status is acked');
+
+        // a later manual call from elsewhere does not matter either way
+        now = BASE + 3000;
+        await get(s, '/api/hold', 'GET', OTHER);
+        assertEquals(text(await get(s, '/api/hold/status')), 'acked', 'acked stays acked');
+
+        // not held: both answer 0 and nothing is acknowledged
+        now = BASE + 40 * MIN;
+        assertEquals(text(await get(s, '/api/hold', 'GET', KINDLE)), '0', 'no hold: /api/hold is 0 for the Kindle');
+        assertEquals(text(await get(s, '/api/hold/status')), 'waiting', 'no hold: status is waiting');
+
+        // the IPv4-mapped IPv6 form of the peer counts as the Kindle
+        now = BASE + 50 * MIN;
+        s = makeServer({ kindleIp: KINDLE });
+        await get(s, '/hold');
+        now += 1000;
+        await get(s, '/api/hold', 'GET', '::ffff:' + KINDLE);
+        assertEquals(text(await get(s, '/api/hold/status')), 'acked', '::ffff: peer address counts as the Kindle');
+
+        // X-Forwarded-For never counts: the real peer is someone else
+        now = BASE + 60 * MIN;
+        s = makeServer({ kindleIp: KINDLE });
+        await get(s, '/hold');
+        now += 1000;
+        await get(s, '/api/hold', 'GET', OTHER, { 'x-forwarded-for': KINDLE });
+        assertEquals(text(await get(s, '/api/hold/status')), 'waiting', 'X-Forwarded-For naming the Kindle does not acknowledge');
+    }
+
+    console.log('\nTest 3c: isKindleRequest');
+    {
+        const s = makeServer({ kindleIp: ' 192.0.2.10 ' });
+        assertEquals(s.isKindleRequest({ socket: { remoteAddress: '192.0.2.10' }, headers: {} }), true, 'exact address (configured value is trimmed)');
+        assertEquals(s.isKindleRequest({ socket: { remoteAddress: '::ffff:192.0.2.10' }, headers: {} }), true, '::ffff: form');
+        assertEquals(s.isKindleRequest({ socket: { remoteAddress: '192.0.2.11' }, headers: {} }), false, 'other address');
+        assertEquals(s.isKindleRequest({ socket: { remoteAddress: '192.0.2.101' }, headers: {} }), false, 'a longer address with the same prefix');
+        assertEquals(s.isKindleRequest({ headers: {} }), false, 'no socket: false, no throw');
+        assertEquals(s.isKindleRequest({ socket: {}, headers: {} }), false, 'no remoteAddress: false, no throw');
+        assertEquals(s.isKindleRequest({ socket: { remoteAddress: '192.0.2.11' }, headers: { 'x-forwarded-for': '192.0.2.10' } }), false, 'X-Forwarded-For is ignored');
+        assertEquals(s.isKindleRequest({ socket: { remoteAddress: '192.0.2.11' }, headers: { 'x-real-ip': '192.0.2.10', forwarded: 'for=192.0.2.10' } }), false, 'other proxy headers are ignored');
+    }
+
+    console.log('\nTest 3d: KINDLE_IP blank keeps today\'s any-caller behavior, with one startup WARN');
+    for (const [label, kindleIp] of [['empty', ''], ['whitespace', '   '], ['not passed (config is blank)', undefined]]) {
+        now = BASE;
+        const s = makeServer(kindleIp === undefined ? {} : { kindleIp });
+        const lines = [];
+        s.log = (message, level) => lines.push(`${level || 'INFO'}: ${message}`);
+        await get(s, '/hold');
+        now = BASE + 1000;
+        assertEquals(text(await get(s, '/api/hold', 'GET', '192.0.2.99')), '1', `${label}: any caller gets 1`);
+        assertEquals(text(await get(s, '/api/hold/status')), 'acked', `${label}: any caller acknowledges`);
+        const noSocket = makeServer(kindleIp === undefined ? {} : { kindleIp });
+        await get(noSocket, '/hold');
+        await get(noSocket, '/api/hold');
+        assertEquals(text(await get(noSocket, '/api/hold/status')), 'acked', `${label}: a request with no socket still works`);
+        s.warnIfKindleIpUnset();
+        const warns = lines.filter((l) => l.startsWith('WARN') && l.includes('KINDLE_IP'));
+        assertEquals(warns.length, 1, `${label}: exactly one WARN naming KINDLE_IP`);
+    }
+    {
+        // Explicit undefined/null mean "not given": never the string "undefined".
+        for (const v of [undefined, null]) {
+            const s = makeServer({ kindleIp: v });
+            assertEquals(s.kindleIp, '', `kindleIp: ${v} falls back to the blank config value`);
+        }
+        // Config value is used when the option is not given; '' still forces blank.
+        config.KINDLE_IP = '192.0.2.10';
+        try {
+            assertEquals(makeServer({}).kindleIp, '192.0.2.10', 'config KINDLE_IP is used when no option is passed');
+            assertEquals(makeServer({ kindleIp: undefined }).kindleIp, '192.0.2.10', 'explicit undefined falls back to config');
+            assertEquals(makeServer({ kindleIp: '' }).kindleIp, '', "kindleIp: '' forces the blank any-caller behavior");
+        } finally {
+            config.KINDLE_IP = '';
+        }
+    }
+    {
+        const s = makeServer({ kindleIp: '192.0.2.10' });
+        const lines = [];
+        s.log = (message, level) => lines.push(`${level || 'INFO'}: ${message}`);
+        s.warnIfKindleIpUnset();
+        assertEquals(lines.length, 0, 'no WARN when KINDLE_IP is set');
+    }
+
+    // ---- cache folders are created on first write, not on construction ----
+
+    console.log('\nTest 3e: constructing services creates no folders');
+    {
+        const before = listRepoCache();
+        const root = path.join(CACHE_ROOT, 'ctor');
+        fs.mkdirSync(root);
+        const services = createServices({ cacheRoot: root });
+        createServices(); // no root: the default paths must not be created either
+        check(Object.keys(services).length >= 9, 'createServices built every service', Object.keys(services).join(','));
+        assertEquals(fs.readdirSync(root).length, 0, 'nothing created under the given cache root');
+        assertEquals(JSON.stringify(listRepoCache()), JSON.stringify(before), 'the real <repo>/cache is untouched');
+
+        const missingRoot = path.join(CACHE_ROOT, 'never-created');
+        makeServer({ cacheRoot: missingRoot });
+        assertEquals(fs.existsSync(missingRoot), false, 'LocalDashboardServer with a cacheRoot creates nothing');
+        assertEquals(JSON.stringify(listRepoCache()), JSON.stringify(before), 'and the real <repo>/cache is still untouched');
+    }
+
+    console.log('\nTest 3f: cacheRoot moves every cache path; no root keeps today\'s defaults');
+    {
+        const root = path.join(CACHE_ROOT, 'paths');
+        const s = createServices({ cacheRoot: root });
+        for (const name of ['weather', 'calendar', 'transit', 'todoist', 'fitness', 'rss', 'horoscope']) {
+            assertEquals(s[name].cacheDir, root, `${name} cacheDir is the root`);
+        }
+        assertEquals(s.trmnl.cacheDir, path.join(root, 'trmnl'), 'trmnl cacheDir is <root>/trmnl');
+        assertEquals(s.pokemon.cacheDir, path.join(root, 'pokemon'), 'pokemon cacheDir is <root>/pokemon');
+        assertEquals(s.pokemon.selector.historyFile, path.join(root, 'pokemon-history.json'), 'pokemon history file moves with the root');
+
+        const d = createServices();
+        const repoCache = path.join(__dirname, '..', 'cache');
+        for (const name of ['weather', 'calendar', 'transit', 'todoist', 'fitness', 'rss', 'horoscope']) {
+            assertEquals(d[name].cacheDir, repoCache, `default ${name} cacheDir is cache/`);
+        }
+        assertEquals(d.trmnl.cacheDir, path.join(repoCache, 'trmnl'), 'default trmnl cacheDir is cache/trmnl');
+        assertEquals(d.pokemon.cacheDir, path.join(repoCache, 'pokemon'), 'default pokemon cacheDir is cache/pokemon');
+        assertEquals(d.pokemon.selector.historyFile, path.join(repoCache, 'pokemon-history.json'), 'default history file is cache/pokemon-history.json');
+    }
+
+    console.log('\nTest 3g: a service creates its folder on its first successful fetch');
+    {
+        const root = path.join(CACHE_ROOT, 'first-write', 'nested');
+        const { calendar } = createServices({ cacheRoot: root });
+        calendar.calendarUrl = 'http://127.0.0.1:1/not-fetched.ics';
+        calendar.fetchCalendarData = async () => ({ events: [], _source: 'api', _timestamp: Date.now() });
+        const data = await calendar.getCalendarData();
+        assertEquals(data._source, 'api', 'the (stubbed) fetch succeeded');
+        check(fs.existsSync(path.join(root, 'calendar_cache.json')), 'folder and cache file appear under the root');
+        assertEquals((await calendar.getCalendarData())._source, 'cache', 'and the next call reads that cache');
+    }
+
+    console.log('\nTest 3h: a missing cache root reads through the fallback chain without throwing');
+    {
+        const root = path.join(CACHE_ROOT, 'missing-root');
+        const s = createServices({ cacheRoot: root });
+        const quiet = console.warn;
+        console.warn = () => {};
+        try {
+            // Plain read paths on every service that has them.
+            for (const name of ['calendar', 'todoist', 'fitness', 'rss']) {
+                check(typeof s[name].isCacheValid === 'function' && typeof s[name].loadCachedData === 'function', `${name}: has cache read methods`);
+                assertEquals(s[name].isCacheValid(), false, `${name}: no valid cache, no throw`);
+                assertEquals(s[name].loadCachedData(), null, `${name}: nothing cached, no throw`);
+            }
+            assertEquals(s.transit.loadCachedData('bus'), null, 'transit: nothing cached, no throw');
+            check(s.trmnl.hasCache() === false && s.trmnl.isCacheValid() === false, 'trmnl: no cache, no throw');
+            assertEquals(await s.pokemon.cleanOldSprites(), 0, 'pokemon cleanOldSprites returns 0');
+
+            // Whole chains, offline: unreachable sources fall to fixtures/empty/null.
+            s.calendar.calendarUrl = 'http://127.0.0.1:1/x.ics';
+            s.calendar.fetchCalendarData = async () => { throw new Error('offline'); };
+            assertEquals((await s.calendar.getCalendarData())._source, 'mock', 'calendar: fetch failure falls to mock');
+            s.todoist.useFixtures = true;
+            assertEquals((await s.todoist.getTodoistData()).source, 'fixture', 'todoist: fixture');
+            s.fitness.useFixtures = true;
+            assertEquals((await s.fitness.getFitnessData()).source, 'fixture', 'fitness: fixture');
+            s.rss.digestUrl = 'http://127.0.0.1:1/last_digest.json';
+            s.rss.requestTimeout = 500;
+            assertEquals((await s.rss.getRssData()).source, 'fixture', 'rss: dead digest URL falls to fixture');
+            s.horoscope.useFixtures = true;
+            check(await s.horoscope.getHoroscopeData(new Date()), 'horoscope: fixture');
+            s.trmnl.baseUrl = 'http://127.0.0.1:1';
+            s.trmnl.deviceMac = 'AA:BB:CC:DD:EE:FF';
+            s.trmnl.apiKey = 'test';
+            s.trmnl.requestTimeout = 500;
+            assertEquals(await s.trmnl.getFormattedTrmnl(), null, 'trmnl: unreachable BYOS and no cache gives null');
+        } finally {
+            console.warn = quiet;
+        }
+        check(!fs.existsSync(path.join(root, 'trmnl', 'screen.png')), 'a failed fetch left no screen behind');
+        check(!fs.existsSync(path.join(root, 'calendar_cache.json')), 'a failed calendar fetch cached nothing');
     }
 
     // ---- cache key --------------------------------------------------------
@@ -296,6 +504,43 @@ async function main() {
         assertEquals((await get(s, '/health', 'POST')).statusCode, 405, 'POST /health -> 405');
         assertEquals((await get(s, '/nope')).statusCode, 404, '/nope -> 404');
     }
+    console.log('\nTest 9: failed alert sends are retried, capped at 3 (wiring)');
+    {
+        const s = makeServer();
+        // An unparseable webhook URL rejects inside notify.js with no network.
+        s.discordWebhookUrl = 'not a url';
+        const lines = [];
+        s.log = (message, level) => lines.push(`${level || 'INFO'}: ${message}`);
+        const device = s.deviceAlerts.get('v0');
+        const tick = () => new Promise((resolve) => setImmediate(resolve));
+        for (let i = 0; i < 4; i++) {
+            s.checkBatteryAndNotify(device, 10, '0');
+            await tick();
+        }
+        const sends = lines.filter((l) => l.includes('sending Discord notification')).length;
+        const retries = lines.filter((l) => l.includes('will retry')).length;
+        const giveUps = lines.filter((l) => l.includes('not retrying')).length;
+        assertEquals(sends, 3, 'battery alert is attempted 3 times, not 4');
+        assertEquals(retries, 2, 'first two failures say they will retry');
+        assertEquals(giveUps, 1, 'third failure is not retried');
+
+        // Staleness: walk the timer path through the same wiring.
+        const s2 = makeServer();
+        s2.discordWebhookUrl = 'not a url';
+        const lines2 = [];
+        s2.log = (message, level) => lines2.push(`${level || 'INFO'}: ${message}`);
+        now = BASE;
+        s2.checkStaleness();           // enters active hours: grace anchor
+        await tick();
+        now = BASE + 60 * MIN;
+        for (let i = 0; i < 4; i++) {
+            s2.checkStaleness();
+            await tick();
+        }
+        assertEquals(lines2.filter((l) => l.includes('Silent for')).length, 3, 'staleness alert is attempted 3 times, not 4');
+        now = BASE;
+    }
+
 }
 
 main().then(() => {

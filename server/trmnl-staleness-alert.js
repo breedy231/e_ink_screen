@@ -22,6 +22,8 @@
  * render deps.
  */
 
+const { SendRetry } = require('./alert-retry');
+
 class TrmnlStalenessAlertState {
     /**
      * @param {object} [opts]
@@ -33,6 +35,22 @@ class TrmnlStalenessAlertState {
         this.thresholdMs = thresholdMs;
         this.firstFailureAt = null;
         this.alerted = false; // latch: one notification per stale episode
+        this.retry = new SendRetry(); // failed-send retries, per episode
+    }
+
+    /**
+     * The Discord send for a notify decision failed: re-arm so the next
+     * evaluation tries again, up to 3 sends per episode. No-op (false) if the
+     * cap is reached, or the send is not the latest or its episode already
+     * ended while it was in flight.
+     *
+     * @param {number} sendId the `sendId` from the notify decision
+     * @returns {boolean} true if the alert will be tried again
+     */
+    sendFailed(sendId) {
+        if (!this.alerted || !this.retry.canRetry(sendId)) return false;
+        this.alerted = false;
+        return true;
     }
 
     /**
@@ -47,6 +65,7 @@ class TrmnlStalenessAlertState {
 
         if (healthy) {
             this.alerted = false; // re-arm for the next episode
+            this.retry.reset();
             this.firstFailureAt = null;
             return { stale: false, notify: false, staleMinutes: null, failingMinutes: null, hadScreen: true };
         }
@@ -82,7 +101,8 @@ class TrmnlStalenessAlertState {
         }
 
         this.alerted = true;
-        return { stale: true, notify: true, ...base };
+        const sendId = this.retry.begin();
+        return { stale: true, notify: true, sendId, ...base };
     }
 }
 

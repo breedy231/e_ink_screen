@@ -432,5 +432,152 @@ withDir((dir) => {
         'one pruned line per file actually removed', r.stdout);
 });
 
+// ---- --max-age-hours (spec 10) ----------------------------------------------
+// PRUNE_BACKUPS_NOW pins "now" (wall-clock digits, like the filenames) so
+// every case is deterministic and independent of the machine's time zone.
+
+const NOW_ENV = { PRUNE_BACKUPS_NOW: '20261201-120000' };
+const NOW_MS = Date.UTC(2026, 11, 1, 12, 0, 0);
+const hoursAgo = (h) => nameFromMs(NOW_MS - h * HOUR);
+
+console.log('\nTest 13: fresh newest backup: exit 0, silent');
+withDir((dir) => {
+    touch(dir, [hoursAgo(1), hoursAgo(2)]);
+    const r = run(['--max-age-hours', '6', dir], NOW_ENV);
+    check(r.status === 0, 'exit code 0', `status ${r.status}`);
+    check(r.stderr === '' && r.stdout === '', 'nothing printed', r.stderr + r.stdout);
+});
+
+console.log('\nTest 14: stale newest backup: one clear stderr line, exit 3');
+withDir((dir) => {
+    touch(dir, [hoursAgo(7), hoursAgo(30)]);
+    const r = run(['--max-age-hours', '6', dir], NOW_ENV);
+    check(r.status === 3, 'exit code 3', `status ${r.status}`);
+    const lines = r.stderr.split('\n').filter(Boolean);
+    check(lines.length === 1, 'exactly one stderr line', r.stderr);
+    check(lines[0].includes(hoursAgo(7)) && lines[0].includes('7.0 hours old (limit 6 hours)'),
+        'names the newest file, its age and the limit', r.stderr);
+    check(lines[0].startsWith('[prune-backups]'), 'uses the script prefix', r.stderr);
+});
+
+console.log('\nTest 15: boundary: exactly N hours old is fine, N hours and a second is stale');
+withDir((dir) => {
+    touch(dir, [hoursAgo(6)]);
+    check(run(['--max-age-hours', '6', dir], NOW_ENV).status === 0, 'exactly 6h: exit 0');
+});
+withDir((dir) => {
+    touch(dir, [nameFromMs(NOW_MS - 6 * HOUR - 1000)]);
+    check(run(['--max-age-hours', '6', dir], NOW_ENV).status === 3, '6h 1s: exit 3');
+});
+withDir((dir) => {
+    touch(dir, [hoursAgo(1)]);
+    check(run(['--max-age-hours', '0.5', dir], NOW_ENV).status === 3, 'fractional N works (1h old vs 0.5h)');
+    check(run(['--max-age-hours=6', dir], NOW_ENV).status === 0, '--max-age-hours=6 form works');
+    check(run([dir, '--max-age-hours', '6'], NOW_ENV).status === 0, 'flag may follow the directory');
+});
+
+console.log('\nTest 16: newest is judged by the filename timestamp, not by file order or mtime');
+withDir((dir) => {
+    touch(dir, [hoursAgo(20), hoursAgo(2), hoursAgo(40)]);
+    fs.utimesSync(path.join(dir, hoursAgo(2)), new Date(0), new Date(0)); // ancient mtime
+    check(run(['--max-age-hours', '6', dir], NOW_ENV).status === 0, 'fresh by name wins over old mtime');
+});
+withDir((dir) => {
+    touch(dir, [hoursAgo(20)]);
+    fs.writeFileSync(path.join(dir, 'byos-latest.sqlite'), '');
+    fs.writeFileSync(path.join(dir, 'notes.txt'), '');
+    check(run(['--max-age-hours', '6', dir], NOW_ENV).status === 3, 'files that do not match the name pattern are ignored');
+});
+
+console.log('\nTest 17: no backup at all: empty directory and missing directory both exit 3');
+withDir((dir) => {
+    const r = run(['--max-age-hours', '6', dir], NOW_ENV);
+    check(r.status === 3, 'empty directory: exit code 3', `status ${r.status}`);
+    check(r.stderr.split('\n').filter(Boolean).length === 1 && r.stderr.includes('no backup'),
+        'empty directory: one line saying there is no backup', r.stderr);
+});
+withDir((dir) => {
+    const missing = path.join(dir, 'nope');
+    const r = run(['--max-age-hours', '6', missing], NOW_ENV);
+    check(r.status === 3, 'missing directory: exit code 3', `status ${r.status}`);
+    check(r.stderr.includes('no backup') && r.stderr.includes(missing) && r.stderr.split('\n').filter(Boolean).length === 1,
+        'missing directory: one line saying so and naming it', r.stderr);
+    check(run(['--max-age-hours', '6', dir, '--max-age-hours=x'], NOW_ENV).status === 2, 'a bad value anywhere is a usage error');
+    check(run(['--max-age-hours', '6', dir], { PRUNE_BACKUPS_NOW: 'garbage' }).status === 2, 'a malformed PRUNE_BACKUPS_NOW is a usage-style error');
+});
+
+console.log('\nTest 18: bad N: exit 2 with a usage line, nothing deleted');
+for (const bad of ['0', '-3', 'abc', '', 'nan', 'inf', '1e999']) {
+    withDir((dir) => {
+        const names = fortySnapshots();
+        touch(dir, names);
+        const r = run(['--max-age-hours', bad, dir], NOW_ENV);
+        check(r.status === 2, `N=${JSON.stringify(bad)}: exit code 2`, `status ${r.status}`);
+        check(r.stderr.includes('usage'), `N=${JSON.stringify(bad)}: prints a usage line`, r.stderr);
+        sameList(list(dir), names, `N=${JSON.stringify(bad)}: nothing deleted`);
+    });
+}
+withDir((dir) => {
+    const r = run([dir, '--max-age-hours'], NOW_ENV);
+    check(r.status === 2 && r.stderr.includes('usage'), 'missing value: exit 2 with usage', `status ${r.status} ${r.stderr}`);
+});
+
+console.log('\nTest 19: pruning still runs before the age verdict');
+withDir((dir) => {
+    // 40 old snapshots, all stale at the pinned "now": prune deletes, then exit 3.
+    const start = NOW_MS - 30 * DAY;
+    const names = [];
+    for (let i = 0; i < 40; i++) names.push(nameFromMs(start + i * HOUR));
+    touch(dir, names);
+    const r = run(['--max-age-hours', '6', dir], NOW_ENV);
+    check(r.status === 3, 'stale: exit code 3', `status ${r.status}`);
+    check(list(dir).length < 40, 'old snapshots were still pruned', `${list(dir).length} remain`);
+    check(r.stdout.split('\n').filter(Boolean).length === 40 - list(dir).length, 'pruned lines printed on stdout', r.stdout);
+});
+
+console.log('\nTest 19b: stale wins over a failed delete (exit 3, not 1), and the failure is still reported');
+withDir((dir) => {
+    const stuck = 'byos-20260101-000000.sqlite';
+    const start = Date.UTC(2026, 9, 1, 0, 0, 0);
+    for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(dir, nameFromMs(start + i * HOUR)), '');
+    fs.writeFileSync(path.join(dir, 'byos-20260101-120000.sqlite'), '');
+    // Same recipe as Test 12: a non-empty directory with a matching name can't be unlinked.
+    fs.mkdirSync(path.join(dir, stuck));
+    fs.writeFileSync(path.join(dir, stuck, 'keep.txt'), 'x');
+    const r = run(['--max-age-hours', '6', dir], NOW_ENV);
+    check(r.status === 3, 'exit code 3', `status ${r.status}`);
+    check(r.stderr.includes(`failed to remove ${stuck}`), 'the failed delete is still reported', r.stderr);
+    check(r.stderr.includes('hours old (limit 6 hours)'), 'and so is the stale verdict', r.stderr);
+});
+
+console.log('\nTest 20: without the flag nothing changes');
+withDir((dir) => {
+    touch(dir, [hoursAgo(500)]);
+    const r = run([dir], NOW_ENV);
+    check(r.status === 0 && r.stderr === '', 'stale backup, no flag: exit 0, silent', `status ${r.status} ${r.stderr}`);
+});
+withDir((dir) => {
+    const r = run([dir], NOW_ENV);
+    check(r.status === 0 && r.stderr === '', 'empty directory, no flag: exit 0, silent', `status ${r.status} ${r.stderr}`);
+});
+withDir((dir) => {
+    const r = run([path.join(dir, 'nope')], NOW_ENV);
+    check(r.status === 0 && r.stderr.includes('no such directory'), 'missing directory, no flag: exit 0 as before', `status ${r.status}`);
+});
+
+console.log('\nTest 21: refusing the current directory still wins');
+withDir((dir) => {
+    const r = runIn(dir, ['--max-age-hours', '6', '.'], NOW_ENV);
+    check(r.status === 2 && r.stderr.includes('refusing'), 'exit 2 refusing, with the flag too', `status ${r.status} ${r.stderr}`);
+});
+
+console.log('\nTest 22: the directory can come from BYOS_BACKUP_DIR with the flag');
+withDir((dir) => {
+    touch(dir, [hoursAgo(9)]);
+    const r = run(['--max-age-hours', '6'], { ...NOW_ENV, BYOS_BACKUP_DIR: dir });
+    check(r.status === 3, 'stale via env dir: exit 3', `status ${r.status}`);
+});
+
+
 console.log(`\n${testsPassed} passed, ${testsFailed} failed`);
 process.exit(testsFailed > 0 ? 1 : 0);

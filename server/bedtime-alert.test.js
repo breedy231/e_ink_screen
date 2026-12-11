@@ -37,9 +37,9 @@ function assertEquals(actual, expected, message) {
  * - Aug 9 22:15 CDT = Aug 10 03:15 UTC
  * - Aug 9 20:45 CDT = Aug 10 01:45 UTC
  */
-function chicagoTime(day, hour, minute = 0) {
+function chicagoTime(day, hour, minute = 0, second = 0) {
     // August 2026 is CDT (UTC-5)
-    return Date.UTC(2026, 7, day, hour + 5, minute);
+    return Date.UTC(2026, 7, day, hour + 5, minute, second);
 }
 
 function runTests() {
@@ -211,6 +211,74 @@ function runTests() {
         const charging = s.evaluate('15', '1', chicagoTime(9, 21, 30));
         assertEquals(charging.notify, false, 'no alert while charging');
         assertEquals(charging.level, 15, 'but level is still reported');
+    }
+
+    console.log('\nTest 13: A failed send re-arms within the window, at most 3 attempts');
+    {
+        const s = new BedtimeAlertState();
+        assertEquals(s.evaluate('22', '0', chicagoTime(9, 21, 0)).notify, true, 'attempt 1 fires');
+        assertEquals(s.sendFailed(s.retry.id, chicagoTime(9, 21, 0)), true, 'failure 1 re-arms');
+        assertEquals(s.evaluate('22', '0', chicagoTime(9, 21, 15)).notify, true, 'attempt 2 fires');
+        assertEquals(s.sendFailed(s.retry.id, chicagoTime(9, 21, 15)), true, 'failure 2 re-arms');
+        assertEquals(s.evaluate('22', '0', chicagoTime(9, 21, 30)).notify, true, 'attempt 3 fires');
+        assertEquals(s.sendFailed(s.retry.id, chicagoTime(9, 21, 30)), false, 'failure 3 does not re-arm');
+        assertEquals(s.evaluate('22', '0', chicagoTime(9, 21, 45)).notify, false, 'latched after the third failure');
+    }
+
+    console.log('\nTest 14: Success after a failure latches normally');
+    {
+        const s = new BedtimeAlertState();
+        s.evaluate('22', '0', chicagoTime(9, 21, 0));
+        s.sendFailed(s.retry.id, chicagoTime(9, 21, 0));
+        assertEquals(s.evaluate('22', '0', chicagoTime(9, 21, 15)).notify, true, 'retry fires');
+        assertEquals(s.evaluate('22', '0', chicagoTime(9, 21, 30)).notify, false, 'no repeat once it got through');
+    }
+
+    console.log('\nTest 15: A failure outside the window does not re-arm');
+    {
+        const s = new BedtimeAlertState();
+        s.evaluate('22', '0', chicagoTime(9, 21, 55));
+        // The POST hung until after 22:00 and then failed.
+        assertEquals(s.sendFailed(s.retry.id, chicagoTime(9, 22, 0, 5)), false, 'failure at 22:00:05 is dropped');
+        assertEquals(s.evaluate('22', '0', chicagoTime(9, 22, 5)).notify, false, 'nothing sent after the window');
+        assertEquals(s.evaluate('22', '0', chicagoTime(9, 21, 58)).notify, false, 'and the latch is still set');
+    }
+
+    console.log('\nTest 16: Try count resets the next evening and when charging clears the latch');
+    {
+        const s = new BedtimeAlertState();
+        for (const m of [0, 10, 20]) {
+            s.evaluate('22', '0', chicagoTime(9, 21, m));
+            s.sendFailed(s.retry.id, chicagoTime(9, 21, m));
+        }
+        assertEquals(s.evaluate('22', '0', chicagoTime(9, 21, 40)).notify, false, 'exhausted tonight');
+        assertEquals(s.evaluate('22', '0', chicagoTime(10, 21, 0)).notify, true, 'tomorrow evening fires');
+        assertEquals(s.sendFailed(s.retry.id, chicagoTime(10, 21, 0)), true, 'with a fresh count');
+
+        const u = new BedtimeAlertState();
+        for (const m of [0, 10, 20]) {
+            u.evaluate('22', '0', chicagoTime(9, 21, m));
+            u.sendFailed(u.retry.id, chicagoTime(9, 21, m));
+        }
+        u.evaluate('22', '1', chicagoTime(9, 21, 30)); // plugged in: episode over
+        assertEquals(u.evaluate('22', '0', chicagoTime(9, 21, 40)).notify, true, 'unplugged still low: new episode alerts');
+        assertEquals(u.sendFailed(u.retry.id, chicagoTime(9, 21, 40)), true, 'and gets a fresh 3 tries after charging');
+
+        const t = new BedtimeAlertState();
+        t.evaluate('22', '0', chicagoTime(9, 21, 0));
+        t.evaluate('22', '1', chicagoTime(9, 21, 5)); // plugged in: latch cleared
+        assertEquals(t.sendFailed(t.retry.id, chicagoTime(9, 21, 6)), false, 'late failure after charging does not re-arm');
+        assertEquals(t.evaluate('22', '0', chicagoTime(9, 21, 10)).notify, true, 'unplugged while low: alerts as before');
+    }
+
+    console.log('\nTest 17: A late failure from last evening never re-arms tonight');
+    {
+        const s = new BedtimeAlertState();
+        const last = s.evaluate('22', '0', chicagoTime(9, 21, 50));
+        const tonight = s.evaluate('22', '0', chicagoTime(10, 21, 5));
+        assertEquals(last.notify && tonight.notify, true, 'both evenings alerted');
+        assertEquals(s.sendFailed(last.sendId, chicagoTime(10, 21, 6)), false, 'old failure ignored');
+        assertEquals(s.sendFailed(tonight.sendId, chicagoTime(10, 21, 6)), true, "tonight's own failure re-arms");
     }
 
     console.log('\n═══════════════════════════════════════════');

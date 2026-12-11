@@ -105,6 +105,68 @@ function runTests() {
         assertEquals(s.isActiveHour(central(15, 17, 0)), false, '17:00 is outside a 9-17 window');
     }
 
+    console.log('\nTest: A failed send re-arms, at most 3 attempts per episode');
+    {
+        const s = new StalenessAlertState({ thresholdMs: 45 * MIN });
+        s.recordFetch(central(15, 9, 0));
+        s.evaluate(central(15, 9, 0)); // enter active hours: sets the grace anchor
+        assertEquals(s.evaluate(central(15, 10, 0)).notify, true, 'attempt 1 fires');
+        assertEquals(s.sendFailed(s.retry.id), true, 'failure 1 re-arms');
+        assertEquals(s.evaluate(central(15, 10, 5)).notify, true, 'attempt 2 fires');
+        assertEquals(s.sendFailed(s.retry.id), true, 'failure 2 re-arms');
+        assertEquals(s.evaluate(central(15, 10, 10)).notify, true, 'attempt 3 fires');
+        assertEquals(s.sendFailed(s.retry.id), false, 'failure 3 does not re-arm');
+        assertEquals(s.evaluate(central(15, 10, 15)).notify, false, 'latched until the episode ends');
+    }
+
+    console.log('\nTest: Success after a failure latches normally');
+    {
+        const s = new StalenessAlertState({ thresholdMs: 45 * MIN });
+        s.recordFetch(central(15, 9, 0));
+        s.evaluate(central(15, 9, 0)); // enter active hours: sets the grace anchor
+        s.evaluate(central(15, 10, 0));
+        s.sendFailed(s.retry.id);
+        assertEquals(s.evaluate(central(15, 10, 5)).notify, true, 'retry fires');
+        assertEquals(s.evaluate(central(15, 10, 10)).notify, false, 'no repeat once it got through');
+    }
+
+    console.log('\nTest: Try count resets when the episode ends (next fetch)');
+    {
+        const s = new StalenessAlertState({ thresholdMs: 45 * MIN });
+        s.recordFetch(central(15, 9, 0));
+        s.evaluate(central(15, 9, 0)); // enter active hours: sets the grace anchor
+        for (const m of [0, 5, 10]) { s.evaluate(central(15, 10, m)); s.sendFailed(s.retry.id); }
+        s.recordFetch(central(15, 11, 0));
+        assertEquals(s.evaluate(central(15, 12, 0)).notify, true, 'new episode alerts');
+        assertEquals(s.sendFailed(s.retry.id), true, 'with a fresh 3 tries');
+    }
+
+    console.log('\nTest: sendFailed is a no-op when the Kindle came back mid-send');
+    {
+        const s = new StalenessAlertState({ thresholdMs: 45 * MIN });
+        assertEquals(s.sendFailed(s.retry.id), false, 'nothing pending -> no re-arm');
+        s.recordFetch(central(15, 9, 0));
+        s.evaluate(central(15, 9, 0)); // enter active hours: sets the grace anchor
+        s.evaluate(central(15, 10, 0));
+        s.recordFetch(central(15, 10, 1));
+        assertEquals(s.sendFailed(s.retry.id), false, 'late failure after recovery does not re-arm');
+        assertEquals(s.evaluate(central(15, 10, 2)).notify, false, 'and nothing fires for a healthy device');
+    }
+
+    console.log('\nTest: A late failure from a previous episode never re-arms a new one');
+    {
+        const s = new StalenessAlertState({ thresholdMs: 45 * MIN });
+        s.recordFetch(central(15, 9, 0));
+        s.evaluate(central(15, 9, 0));
+        const old = s.evaluate(central(15, 10, 0));          // episode A fires
+        s.recordFetch(central(15, 10, 1));                    // Kindle returns
+        const fresh = s.evaluate(central(15, 11, 30));        // episode B fires
+        assertEquals(old.notify && fresh.notify, true, 'both episodes alerted');
+        assertEquals(s.sendFailed(old.sendId), false, 'episode A failure arriving late is ignored');
+        assertEquals(s.evaluate(central(15, 11, 35)).notify, false, 'episode B stays latched');
+        assertEquals(s.sendFailed(fresh.sendId), true, "episode B's own failure re-arms");
+    }
+
     console.log('\n═══════════════════════════════════════════');
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     return testsFailed === 0;

@@ -20,10 +20,13 @@ class CalendarService {
         this.cacheTimeout = options.cacheTimeout || 15 * 60 * 1000; // 15 minutes
         this.mockData = options.mockData || false;
 
-        // Ensure cache directory exists
-        if (!fs.existsSync(this.cacheDir)) {
-            fs.mkdirSync(this.cacheDir, { recursive: true });
-        }
+        // The cache folder is created on first write (ensureCacheDir), not here,
+        // so constructing a service touches nothing on disk.
+    }
+
+    /** Create the cache folder right before a write; constructors never do. */
+    ensureCacheDir() {
+        fs.mkdirSync(this.cacheDir, { recursive: true });
     }
 
     getCacheFilePath() {
@@ -52,6 +55,7 @@ class CalendarService {
 
     saveCachedData(data) {
         try {
+            this.ensureCacheDir();
             fs.writeFileSync(this.getCacheFilePath(), JSON.stringify(data));
         } catch (error) {
             console.warn(`Failed to save calendar cache: ${error.message}`);
@@ -88,15 +92,38 @@ class CalendarService {
         const data = await ical.async.fromURL(this.calendarUrl);
         const events = Object.values(data).filter(e => e.type === 'VEVENT');
         return {
-            events: events.map(e => ({
-                summary: e.summary || 'Untitled',
-                start: new Date(e.start).toISOString(),
-                end: new Date(e.end).toISOString(),
-                allDay: e.datetype === 'date'
-            })),
+            events: this.mapEvents(events),
             _source: 'api',
             _timestamp: Date.now()
         };
+    }
+
+    /**
+     * Pure: node-ical VEVENTs -> the shape stored in the cache file.
+     *
+     * An all-day event is a DATE, not a moment. node-ical hands back local
+     * midnight of THIS process's time zone, which toISOString() turns into an
+     * instant that means a different day under another zone. So all-day events
+     * also store startDate/endDate ("YYYY-MM-DD", end exclusive), read from the
+     * local calendar fields right now, while the process zone is still the one
+     * node-ical used. start/end stay as they were for older readers.
+     */
+    mapEvents(vevents) {
+        return vevents.map((e) => {
+            const start = new Date(e.start);
+            const end = new Date(e.end);
+            const event = {
+                summary: e.summary || 'Untitled',
+                start: start.toISOString(),
+                end: end.toISOString(),
+                allDay: e.datetype === 'date'
+            };
+            if (event.allDay) {
+                event.startDate = this.localDateKey(start);
+                event.endDate = this.localDateKey(end);
+            }
+            return event;
+        });
     }
 
     /**
@@ -169,6 +196,28 @@ class CalendarService {
         return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
     }
 
+    /**
+     * Epoch ms of midnight starting the calendar day `key` in this.timezone.
+     * Used to sort all-day events among timed ones: UTC midnight of a Chicago
+     * day is the evening before, which would sort it above that evening's events.
+     */
+    zonedMidnightMs(key) {
+        const [y, m, d] = key.split('-').map(Number);
+        const wallAsUtc = Date.UTC(y, m - 1, d);
+        const offsetAt = (ms) => {
+            const parts = new Intl.DateTimeFormat('en-US', {
+                timeZone: this.timezone, hourCycle: 'h23', year: 'numeric', month: 'numeric',
+                day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric'
+            }).formatToParts(new Date(ms));
+            const get = (type) => Number(parts.find((p) => p.type === type).value);
+            return Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second')) - ms;
+        };
+        // Two passes so a DST change between the guess and the answer still lands on midnight.
+        let ms = wallAsUtc - offsetAt(wallAsUtc);
+        ms = wallAsUtc - offsetAt(ms);
+        return ms;
+    }
+
     /** Pure calendar arithmetic on a date key; no time zone or DST involved. */
     addDaysToKey(key, days) {
         const [y, m, d] = key.split('-').map(Number);
@@ -201,11 +250,12 @@ class CalendarService {
             if (Number.isNaN(start.getTime())) continue; // unparseable start: skip, as before
 
             if (event.allDay) {
-                // Date-only values are local midnight of the PROCESS time zone
-                // (that is how node-ical builds them), so read the date back
-                // with the process-local getters. End is exclusive.
-                const startKey = this.localDateKey(start);
-                let endKey = this.localDateKey(end);
+                // Use the date keys stored at fetch time. A cache written before
+                // they existed has only the instants, which are local midnight of
+                // the WRITER's zone: read those back with the process-local
+                // getters, as before. End is exclusive.
+                const startKey = event.startDate || this.localDateKey(start);
+                let endKey = event.endDate || this.localDateKey(end);
                 if (endKey <= startKey) endKey = this.addDaysToKey(startKey, 1);
                 const covers = (key) => startKey <= key && key < endKey;
 
@@ -258,12 +308,16 @@ class CalendarService {
     }
 
     formatEvent(event, start, includeDate = false) {
-        // A date-only event's date is its process-local calendar date, so label
-        // it from that date (in UTC, to avoid shifting it) instead of converting
-        // the midnight instant to Chicago, which can land on the day before.
-        const labelDate = event.allDay
-            ? new Date(Date.UTC(start.getFullYear(), start.getMonth(), start.getDate()))
-            : start;
+        // A date-only event's date is its stored date key (or, for an older cache
+        // file, the process-local date of its midnight instant). Label it from
+        // that date in UTC, to avoid shifting it, instead of converting the
+        // midnight instant to Chicago, which can land on the day before.
+        const allDayKey = event.allDay ? (event.startDate || this.localDateKey(start)) : null;
+        let labelDate = start;
+        if (event.allDay) {
+            const [y, m, d] = allDayKey.split('-').map(Number);
+            labelDate = new Date(Date.UTC(y, m - 1, d));
+        }
         const dateLabel = includeDate ? labelDate.toLocaleDateString('en-US', {
             weekday: 'short',
             month: 'short',
@@ -276,7 +330,7 @@ class CalendarService {
                 time: dateLabel || 'All day',
                 name: event.summary,
                 allDay: true,
-                _sortTime: start.getTime()
+                _sortTime: this.zonedMidnightMs(allDayKey)
             };
         }
 

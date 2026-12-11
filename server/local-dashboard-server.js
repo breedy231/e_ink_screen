@@ -38,9 +38,13 @@ class LocalDashboardServer {
             }
         });
         this.discordWebhookUrl = config.DISCORD_WEBHOOK_URL;
+        // `??`, not `||`: a caller passing '' must get the blank, any-caller
+        // behavior even when KINDLE_IP is set in the environment; undefined or
+        // null means "not given" and falls back to config.
+        this.kindleIp = String(options.kindleIp ?? config.KINDLE_IP ?? '').trim();
 
         // Long-lived services so weather/calendar caches persist across requests
-        this.services = createServices({ mockData: false });
+        this.services = createServices({ mockData: false, cacheRoot: options.cacheRoot });
 
         // Pi->BYOS leg watchdog — the Kindle-side staleness alert can't see
         // this failure mode (the Kindle keeps polling happily while the Pi
@@ -65,9 +69,40 @@ class LocalDashboardServer {
         this.wifiHoldAckAt = 0;
     }
 
+    /**
+     * True if the request's TCP peer is the Kindle's configured address.
+     * Only the socket's remote address is trusted: never X-Forwarded-For or
+     * any other header, which a manual caller could set to anything.
+     * Always false when no address is configured or the request has no socket.
+     */
+    isKindleRequest(req) {
+        const remote = req && req.socket && req.socket.remoteAddress;
+        if (!remote || !this.kindleIp) return false;
+        const strip = (addr) => String(addr).replace(/^::ffff:/i, '');
+        return strip(remote) === strip(this.kindleIp);
+    }
+
+    /** One startup WARN when any caller can still acknowledge a WiFi hold. */
+    warnIfKindleIpUnset() {
+        if (this.kindleIp) return;
+        this.log('KINDLE_IP is not set, so any caller can acknowledge a WiFi hold (/api/hold); set it in .env to accept only the Kindle', 'WARN');
+    }
+
     log(message, level = 'INFO') {
         const timestamp = new Date().toISOString();
         console.log(`[${timestamp}] [${level}] ${message}`);
+    }
+
+    /**
+     * After a failed Discord send: say whether the alert will be tried again.
+     * Giving up means 3 tries are used, the episode ended, or (bedtime) the
+     * window closed; retries only happen if the condition still holds at the
+     * next evaluation.
+     */
+    logRetry(willRetry) {
+        this.log(willRetry
+            ? 'Alert not delivered; will retry at the next check if still needed'
+            : 'Alert not delivered; not retrying (3 tries used, episode ended, or bedtime window closed)', 'WARN');
     }
 
     checkBatteryAndNotify(device, batteryLevel, chargingStatus) {
@@ -100,6 +135,7 @@ class LocalDashboardServer {
             this.log('Discord notification sent');
         }).catch((err) => {
             this.log(`Discord notification error: ${err.message}`, 'ERROR');
+            this.logRetry(device.battery.sendFailed(decision.sendId));
         });
     }
 
@@ -131,6 +167,7 @@ class LocalDashboardServer {
             this.log('Discord notification sent');
         }).catch((err) => {
             this.log(`Discord notification error: ${err.message}`, 'ERROR');
+            this.logRetry(device.bedtime.sendFailed(decision.sendId, Date.now()));
         });
     }
 
@@ -165,6 +202,7 @@ class LocalDashboardServer {
                 this.log('Discord notification sent');
             }).catch((err) => {
                 this.log(`Discord notification error: ${err.message}`, 'ERROR');
+                this.logRetry(device.staleness.sendFailed(decision.sendId));
             });
         }
     }
@@ -264,6 +302,7 @@ class LocalDashboardServer {
             this.log('Discord notification sent');
         }).catch((err) => {
             this.log(`Discord notification error: ${err.message}`, 'ERROR');
+            this.logRetry(this.trmnlStaleness.sendFailed(decision.sendId));
         });
     }
 
@@ -636,7 +675,10 @@ class LocalDashboardServer {
 
                 case '/api/hold': {
                     const held = Date.now() < this.wifiHoldUntil;
-                    if (held) this.wifiHoldAckAt = Date.now();
+                    // Only the Kindle's own call proves its radio is held; a manual
+                    // request still gets 1/0 but must not acknowledge. With no
+                    // KINDLE_IP configured, any caller acknowledges (legacy).
+                    if (held && (!this.kindleIp || this.isKindleRequest(req))) this.wifiHoldAckAt = Date.now();
                     res.writeHead(200, { 'Content-Type': 'text/plain' });
                     res.end(held ? '1' : '0');
                     break;
@@ -710,6 +752,7 @@ class LocalDashboardServer {
             this.log(`📋 API info: http://${this.host}:${this.port}/api`);
             this.log(`🎨 Default layout: ${this.layout}`);
             this.log(`🗄️  Cache: ${this.cacheEnabled} (${this.cacheTimeout}ms TTL)`);
+            this.warnIfKindleIpUnset();
             if (this.discordWebhookUrl) {
                 this.log(`🔋 Battery notifications enabled via Discord webhook`);
                 this.log(`📡 Staleness alert enabled: threshold ${config.STALE_THRESHOLD_MS / 60000}min, active hours ${config.ACTIVE_HOURS_START}:00-${config.ACTIVE_HOURS_END}:00 ${config.TIMEZONE}`);

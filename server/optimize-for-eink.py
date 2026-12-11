@@ -69,7 +69,7 @@ def optimize_for_eink(input_path, output_path=None):
             return output_path
 
     except Exception as e:
-        print(f"❌ Error optimizing image: {e}")
+        print(f"❌ Error optimizing image: {e}", file=sys.stderr)  # stderr, because generate.js only captures that stream
         sys.exit(1)
 
 def verify_eink_compatibility(image_path):
@@ -98,7 +98,7 @@ def verify_eink_compatibility(image_path):
             return is_compatible
 
     except Exception as e:
-        print(f"❌ Error checking compatibility: {e}")
+        print(f"❌ Error checking compatibility: {e}", file=sys.stderr)
         return False
 
 def main():
@@ -110,7 +110,7 @@ def main():
     args = parser.parse_args()
 
     if not os.path.exists(args.input):
-        print(f"❌ Input file not found: {args.input}")
+        print(f"❌ Input file not found: {args.input}", file=sys.stderr)
         sys.exit(1)
 
     if args.check:
