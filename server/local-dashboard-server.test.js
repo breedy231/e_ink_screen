@@ -47,16 +47,19 @@ Date.now = () => now;
 
 const realTrmnlMode = config.TRMNL_MODE;
 const realSlotMinutes = config.TRMNL_SLOT_MINUTES;
+const realKindleIp = config.KINDLE_IP;
 config.TRMNL_MODE = 'off';
+config.KINDLE_IP = ''; // legacy any-caller hold ack unless a test passes kindleIp
 config.TRMNL_SLOT_MINUTES = 15;
 
 function restore() {
     Date.now = realDateNow;
     config.TRMNL_MODE = realTrmnlMode;
     config.TRMNL_SLOT_MINUTES = realSlotMinutes;
+    config.KINDLE_IP = realKindleIp;
 }
 
-function makeServer() {
+function makeServer(options = {}) {
     // The services built by the constructor create their cache directories
     // (cache/...) on construction. Nothing in this test needs them, so make
     // the real cache/ tree untouchable for the duration of the constructor.
@@ -64,7 +67,7 @@ function makeServer() {
     fs.mkdirSync = () => {};
     let server;
     try {
-        server = new LocalDashboardServer({ port: 3999, host: '127.0.0.1', layout: 'wild-swiss', cacheTimeout: 60000 });
+        server = new LocalDashboardServer({ port: 3999, host: '127.0.0.1', layout: 'wild-swiss', cacheTimeout: 60000, ...options });
     } finally {
         fs.mkdirSync = realMkdirSync;
     }
@@ -83,9 +86,13 @@ function fakeRes() {
     };
 }
 
-async function get(server, url, method = 'GET') {
+// remoteAddress, when given, becomes req.socket.remoteAddress (the real
+// connection peer). headers overrides the request headers.
+async function get(server, url, method = 'GET', remoteAddress, headers = {}) {
     const res = fakeRes();
-    await server.handleRequest({ url, method, headers: {} }, res);
+    const req = { url, method, headers };
+    if (remoteAddress !== undefined) req.socket = { remoteAddress };
+    await server.handleRequest(req, res);
     return res;
 }
 
@@ -155,6 +162,106 @@ async function main() {
         now += 1000;
         assertEquals(text(await get(s, '/api/hold')), '1', 'Kindle asks again: held');
         assertEquals(text(await get(s, '/api/hold/status')), 'acked', 'new hold is acked after the Kindle asks');
+    }
+
+    console.log('\nTest 3b: only the Kindle\'s address acknowledges a hold (KINDLE_IP set)');
+    {
+        const KINDLE = '192.0.2.10';
+        const OTHER = '192.0.2.11';
+        now = BASE;
+
+        // other address: still answers 1, never acknowledges
+        let s = makeServer({ kindleIp: KINDLE });
+        await get(s, '/hold');
+        now = BASE + 1000;
+        assertEquals(text(await get(s, '/api/hold', 'GET', OTHER)), '1', 'other address: /api/hold still answers 1');
+        assertEquals(text(await get(s, '/api/hold/status')), 'waiting', 'other address: status stays waiting');
+
+        // then the Kindle
+        now = BASE + 2000;
+        assertEquals(text(await get(s, '/api/hold', 'GET', KINDLE)), '1', 'Kindle address: /api/hold answers 1');
+        assertEquals(text(await get(s, '/api/hold/status')), 'acked', 'Kindle address: status is acked');
+
+        // a later manual call from elsewhere does not matter either way
+        now = BASE + 3000;
+        await get(s, '/api/hold', 'GET', OTHER);
+        assertEquals(text(await get(s, '/api/hold/status')), 'acked', 'acked stays acked');
+
+        // not held: both answer 0 and nothing is acknowledged
+        now = BASE + 40 * MIN;
+        assertEquals(text(await get(s, '/api/hold', 'GET', KINDLE)), '0', 'no hold: /api/hold is 0 for the Kindle');
+        assertEquals(text(await get(s, '/api/hold/status')), 'waiting', 'no hold: status is waiting');
+
+        // the IPv4-mapped IPv6 form of the peer counts as the Kindle
+        now = BASE + 50 * MIN;
+        s = makeServer({ kindleIp: KINDLE });
+        await get(s, '/hold');
+        now += 1000;
+        await get(s, '/api/hold', 'GET', '::ffff:' + KINDLE);
+        assertEquals(text(await get(s, '/api/hold/status')), 'acked', '::ffff: peer address counts as the Kindle');
+
+        // X-Forwarded-For never counts: the real peer is someone else
+        now = BASE + 60 * MIN;
+        s = makeServer({ kindleIp: KINDLE });
+        await get(s, '/hold');
+        now += 1000;
+        await get(s, '/api/hold', 'GET', OTHER, { 'x-forwarded-for': KINDLE });
+        assertEquals(text(await get(s, '/api/hold/status')), 'waiting', 'X-Forwarded-For naming the Kindle does not acknowledge');
+    }
+
+    console.log('\nTest 3c: isKindleRequest');
+    {
+        const s = makeServer({ kindleIp: ' 192.0.2.10 ' });
+        assertEquals(s.isKindleRequest({ socket: { remoteAddress: '192.0.2.10' }, headers: {} }), true, 'exact address (configured value is trimmed)');
+        assertEquals(s.isKindleRequest({ socket: { remoteAddress: '::ffff:192.0.2.10' }, headers: {} }), true, '::ffff: form');
+        assertEquals(s.isKindleRequest({ socket: { remoteAddress: '192.0.2.11' }, headers: {} }), false, 'other address');
+        assertEquals(s.isKindleRequest({ socket: { remoteAddress: '192.0.2.101' }, headers: {} }), false, 'a longer address with the same prefix');
+        assertEquals(s.isKindleRequest({ headers: {} }), false, 'no socket: false, no throw');
+        assertEquals(s.isKindleRequest({ socket: {}, headers: {} }), false, 'no remoteAddress: false, no throw');
+        assertEquals(s.isKindleRequest({ socket: { remoteAddress: '192.0.2.11' }, headers: { 'x-forwarded-for': '192.0.2.10' } }), false, 'X-Forwarded-For is ignored');
+        assertEquals(s.isKindleRequest({ socket: { remoteAddress: '192.0.2.11' }, headers: { 'x-real-ip': '192.0.2.10', forwarded: 'for=192.0.2.10' } }), false, 'other proxy headers are ignored');
+    }
+
+    console.log('\nTest 3d: KINDLE_IP blank keeps today\'s any-caller behavior, with one startup WARN');
+    for (const [label, kindleIp] of [['empty', ''], ['whitespace', '   '], ['not passed (config is blank)', undefined]]) {
+        now = BASE;
+        const s = makeServer(kindleIp === undefined ? {} : { kindleIp });
+        const lines = [];
+        s.log = (message, level) => lines.push(`${level || 'INFO'}: ${message}`);
+        await get(s, '/hold');
+        now = BASE + 1000;
+        assertEquals(text(await get(s, '/api/hold', 'GET', '192.0.2.99')), '1', `${label}: any caller gets 1`);
+        assertEquals(text(await get(s, '/api/hold/status')), 'acked', `${label}: any caller acknowledges`);
+        const noSocket = makeServer(kindleIp === undefined ? {} : { kindleIp });
+        await get(noSocket, '/hold');
+        await get(noSocket, '/api/hold');
+        assertEquals(text(await get(noSocket, '/api/hold/status')), 'acked', `${label}: a request with no socket still works`);
+        s.warnIfKindleIpUnset();
+        const warns = lines.filter((l) => l.startsWith('WARN') && l.includes('KINDLE_IP'));
+        assertEquals(warns.length, 1, `${label}: exactly one WARN naming KINDLE_IP`);
+    }
+    {
+        // Explicit undefined/null mean "not given": never the string "undefined".
+        for (const v of [undefined, null]) {
+            const s = makeServer({ kindleIp: v });
+            assertEquals(s.kindleIp, '', `kindleIp: ${v} falls back to the blank config value`);
+        }
+        // Config value is used when the option is not given; '' still forces blank.
+        config.KINDLE_IP = '192.0.2.10';
+        try {
+            assertEquals(makeServer({}).kindleIp, '192.0.2.10', 'config KINDLE_IP is used when no option is passed');
+            assertEquals(makeServer({ kindleIp: undefined }).kindleIp, '192.0.2.10', 'explicit undefined falls back to config');
+            assertEquals(makeServer({ kindleIp: '' }).kindleIp, '', "kindleIp: '' forces the blank any-caller behavior");
+        } finally {
+            config.KINDLE_IP = '';
+        }
+    }
+    {
+        const s = makeServer({ kindleIp: '192.0.2.10' });
+        const lines = [];
+        s.log = (message, level) => lines.push(`${level || 'INFO'}: ${message}`);
+        s.warnIfKindleIpUnset();
+        assertEquals(lines.length, 0, 'no WARN when KINDLE_IP is set');
     }
 
     // ---- cache key --------------------------------------------------------

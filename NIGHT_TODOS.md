@@ -1,4 +1,3 @@
-- server/local-dashboard-server.js:633 `/api/hold` marks the hold acknowledged for any caller, so a manual `curl /api/hold` makes `/api/hold/status` say `acked` before the Kindle has actually held its radio (deploy-kindle.sh would copy too early).
 - server/generate.js:55 `createServices()` creates the real `cache/*` directories on construction, so a test cannot build `LocalDashboardServer` without touching `cache/` (local-dashboard-server.test.js stubs `fs.mkdirSync` around the constructor).
 - server/trmnl-service.test.js:151 the slow-render case failed once in a reviewer's full `npm test` run ("Cannot read properties of null (reading 'source')") and passed standalone for me; possible timing flake.
 

@@ -56,7 +56,12 @@ framework, set `preventScreenSaver 1`, and keep a foreground loop alive.
 from `server/.env` via the systemd unit (`EnvironmentFile=`). Copy
 `server/.env.example` to get started. Key values: `PORT`, `HOST`,
 `DEFAULT_LAYOUT`, `TIMEZONE`, `LATITUDE`/`LONGITUDE`, `CALENDAR_URL`
-(secret — private iCloud URL), `DISCORD_WEBHOOK_URL`, `PYTHON_BIN`.
+(secret — private iCloud URL), `DISCORD_WEBHOOK_URL`, `PYTHON_BIN`, `KINDLE_IP`
+(the Kindle's own address: only its `/api/hold` calls acknowledge a WiFi hold;
+blank = any caller can). It must match the address `deploy-kindle.sh` reaches the
+Kindle at (`KINDLE_HOST`/`KINDLE_IP`), so keep the Kindle on a DHCP reservation
+and update the Pi's `.env` if it ever changes, or the deploy waits ~17 min for
+an acknowledgement that never comes.
 
 **Kindle** — `kindle/config/dashboard.conf`, flat-sourced by
 `fetch-dashboard.sh` and `dashboard-loop.sh`. Only add keys that a script

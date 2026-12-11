@@ -61,6 +61,12 @@ module.exports = {
         .map((d) => d.trim().toLowerCase())
         .filter(Boolean),
 
+    // The Kindle's own address. Only a /api/hold call from this address counts
+    // as the Kindle acknowledging a WiFi hold (deploy-kindle.sh waits for that).
+    // Blank = any caller can acknowledge (the old behavior). It is an address,
+    // not a secret, but the real value lives only in the Pi's .env.
+    KINDLE_IP: (process.env.KINDLE_IP || '').trim(),
+
     // Display
     CANVAS_WIDTH: 600,
     CANVAS_HEIGHT: 800,
