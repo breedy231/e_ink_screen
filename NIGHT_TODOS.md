@@ -5,3 +5,6 @@
 - scripts/backup-byos-db.sh:23 `${BYOS_BACKUP_DIR:-...}` passes a whitespace-only or `.` value through; `mkdir -p` makes a stray dir and prune-backups.py now refuses (exit 2). Also line 74: prune exit 1/2 now fails the whole job under `set -e` although the snapshot was written.
 
 - server/calendar-service.js:95 all-day events are cached as ISO instants of local midnight in the writer's process TZ and read back with process-local getters; if the cache is copied from another TZ or the Pi TZ changes, all-day events shift a day. Safer: store a YYYY-MM-DD key at fetch time.
+- scripts/backup-byos-db.sh (end of run_backup): wire `prune-backups.py --max-age-hours 6` on both paths (Docker-down too) and pass exit 3 to ~/Projects/home-ai/scripts/job-alert.sh; left for a daytime session (spec 10).
+- scripts/backup-byos-db.sh (wiring for spec 10): do not pass prune-backups.py's exit 3 through `run_backup` unchanged (3 already means "snapshot has no devices", 2 integrity); run the age check outside it and map it to its own code. Also apply the two-consecutive-failure rule used for exit 4, or a Mac that was off overnight alerts at login.
+- scripts/backup-byos-db.sh:~90 on DST fall-back the repeated 01:xx hour can produce an identical `byos-YYYYMMDD-HHMMSS` name, so `mv` overwrites an earlier snapshot (seen by review, not reproduced).
