@@ -107,6 +107,68 @@ function runTests() {
         assertEquals(s.evaluate('100', '0').notify, false, 'string "100" does not alert');
     }
 
+    console.log('\nTest 9: A failed send re-arms the bucket, at most 3 attempts');
+    {
+        const s = new BatteryAlertState();
+        assertEquals(s.evaluate(12, '0').notify, true, 'attempt 1 fires');
+        assertEquals(s.sendFailed(s.retry.id), true, 'failure 1 re-arms');
+        assertEquals(s.evaluate(12, '0').notify, true, 'attempt 2 fires on the next reading');
+        assertEquals(s.sendFailed(s.retry.id), true, 'failure 2 re-arms');
+        assertEquals(s.evaluate(12, '0').notify, true, 'attempt 3 fires');
+        assertEquals(s.sendFailed(s.retry.id), false, 'failure 3 does not re-arm');
+        assertEquals(s.evaluate(12, '0').notify, false, 'latch stays set after the third failure');
+    }
+
+    console.log('\nTest 10: Success after a failure latches normally');
+    {
+        const s = new BatteryAlertState();
+        s.evaluate(12, '0');
+        s.sendFailed(s.retry.id);
+        assertEquals(s.evaluate(12, '0').notify, true, 'retry fires');
+        // success: caller does nothing
+        assertEquals(s.evaluate(12, '0').notify, false, 'no repeat after the retry succeeded');
+        assertEquals(s.evaluate(8, '0').notify, true, 'next bucket still alerts');
+    }
+
+    console.log('\nTest 11: Try count resets when the episode ends; a lower bucket shares the budget');
+    {
+        const s = new BatteryAlertState();
+        s.evaluate(12, '0'); s.sendFailed(s.retry.id);
+        s.evaluate(12, '0'); s.sendFailed(s.retry.id);
+        s.evaluate(12, '0'); s.sendFailed(s.retry.id); // exhausted for bucket 10
+        s.evaluate(90, '1');                 // charged: episode over
+        assertEquals(s.evaluate(12, '0').notify, true, 'new episode alerts again');
+        assertEquals(s.sendFailed(s.retry.id), true, 'and gets a fresh 3 tries');
+
+        const t = new BatteryAlertState();
+        t.evaluate(12, '0'); t.sendFailed(t.retry.id);
+        t.evaluate(12, '0'); t.sendFailed(t.retry.id);
+        t.evaluate(12, '0'); t.sendFailed(t.retry.id); // bucket 10 exhausted
+        assertEquals(t.evaluate(4, '0').notify, true, 'a lower bucket still gets its first send');
+        assertEquals(t.sendFailed(t.retry.id), false, 'but the 3 tries are per discharge episode, not per bucket');
+    }
+
+    console.log('\nTest 12: sendFailed is a no-op when nothing is pending');
+    {
+        const s = new BatteryAlertState();
+        assertEquals(s.sendFailed(s.retry.id), false, 'never notified -> no re-arm');
+        s.evaluate(12, '0');
+        s.evaluate(90, '0'); // recovered while the send was in flight
+        assertEquals(s.sendFailed(s.retry.id), false, 'late failure after recovery does not re-arm');
+        assertEquals(s.evaluate(12, '0').notify, true, 'but the new episode alerts normally');
+    }
+
+    console.log('\nTest 13: A late failure from an earlier send never re-arms a newer one');
+    {
+        const s = new BatteryAlertState();
+        const first = s.evaluate(12, '0');   // bucket 10 send in flight
+        const second = s.evaluate(4, '0');   // drops: bucket 0 fires before the first send returns
+        assertEquals(second.notify, true, 'lower bucket fires');
+        assertEquals(s.sendFailed(first.sendId), false, 'late failure of the bucket-10 send is ignored');
+        assertEquals(s.evaluate(4, '0').notify, false, 'so bucket 0 is not duplicated');
+        assertEquals(s.sendFailed(second.sendId), true, 'its own failure still re-arms');
+    }
+
     console.log('\n═══════════════════════════════════════════');
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     return testsFailed === 0;

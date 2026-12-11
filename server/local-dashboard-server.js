@@ -70,6 +70,18 @@ class LocalDashboardServer {
         console.log(`[${timestamp}] [${level}] ${message}`);
     }
 
+    /**
+     * After a failed Discord send: say whether the alert will be tried again.
+     * Giving up means 3 tries are used, the episode ended, or (bedtime) the
+     * window closed; retries only happen if the condition still holds at the
+     * next evaluation.
+     */
+    logRetry(willRetry) {
+        this.log(willRetry
+            ? 'Alert not delivered; will retry at the next check if still needed'
+            : 'Alert not delivered; not retrying (3 tries used, episode ended, or bedtime window closed)', 'WARN');
+    }
+
     checkBatteryAndNotify(device, batteryLevel, chargingStatus) {
         if (!this.discordWebhookUrl) return;
         // Null when this device has no battery alerting — e.g. a screen on a
@@ -100,6 +112,7 @@ class LocalDashboardServer {
             this.log('Discord notification sent');
         }).catch((err) => {
             this.log(`Discord notification error: ${err.message}`, 'ERROR');
+            this.logRetry(device.battery.sendFailed(decision.sendId));
         });
     }
 
@@ -131,6 +144,7 @@ class LocalDashboardServer {
             this.log('Discord notification sent');
         }).catch((err) => {
             this.log(`Discord notification error: ${err.message}`, 'ERROR');
+            this.logRetry(device.bedtime.sendFailed(decision.sendId, Date.now()));
         });
     }
 
@@ -165,6 +179,7 @@ class LocalDashboardServer {
                 this.log('Discord notification sent');
             }).catch((err) => {
                 this.log(`Discord notification error: ${err.message}`, 'ERROR');
+                this.logRetry(device.staleness.sendFailed(decision.sendId));
             });
         }
     }
@@ -264,6 +279,7 @@ class LocalDashboardServer {
             this.log('Discord notification sent');
         }).catch((err) => {
             this.log(`Discord notification error: ${err.message}`, 'ERROR');
+            this.logRetry(this.trmnlStaleness.sendFailed(decision.sendId));
         });
     }
 

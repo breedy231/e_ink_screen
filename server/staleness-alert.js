@@ -11,6 +11,8 @@
  * without a real clock or HTTP server.
  */
 
+const { SendRetry } = require('./alert-retry');
+
 class StalenessAlertState {
     /**
      * @param {object} [opts]
@@ -36,12 +38,29 @@ class StalenessAlertState {
         this.graceAnchor = null;
         this.wasActive = false;
         this.alerted = false; // latch: only one notification per stale episode
+        this.retry = new SendRetry(); // failed-send retries, per episode
     }
 
     /** Call on every dashboard fetch, regardless of query params. */
     recordFetch(now) {
         this.lastFetchAt = now;
         this.alerted = false; // re-arm for the next episode
+        this.retry.reset();
+    }
+
+    /**
+     * The Discord send for a notify decision failed: re-arm so the next
+     * evaluation tries again, up to 3 sends per episode. No-op (false) if the
+     * cap is reached, or the send is not the latest or its episode already
+     * ended while it was in flight.
+     *
+     * @param {number} sendId the `sendId` from the notify decision
+     * @returns {boolean} true if the alert will be tried again
+     */
+    sendFailed(sendId) {
+        if (!this.alerted || !this.retry.canRetry(sendId)) return false;
+        this.alerted = false;
+        return true;
     }
 
     isActiveHour(now) {
@@ -82,7 +101,8 @@ class StalenessAlertState {
         }
 
         this.alerted = true;
-        return { stale: true, notify: true, silentMinutes };
+        const sendId = this.retry.begin();
+        return { stale: true, notify: true, sendId, silentMinutes };
     }
 }
 

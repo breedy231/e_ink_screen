@@ -296,6 +296,43 @@ async function main() {
         assertEquals((await get(s, '/health', 'POST')).statusCode, 405, 'POST /health -> 405');
         assertEquals((await get(s, '/nope')).statusCode, 404, '/nope -> 404');
     }
+    console.log('\nTest 9: failed alert sends are retried, capped at 3 (wiring)');
+    {
+        const s = makeServer();
+        // An unparseable webhook URL rejects inside notify.js with no network.
+        s.discordWebhookUrl = 'not a url';
+        const lines = [];
+        s.log = (message, level) => lines.push(`${level || 'INFO'}: ${message}`);
+        const device = s.deviceAlerts.get('v0');
+        const tick = () => new Promise((resolve) => setImmediate(resolve));
+        for (let i = 0; i < 4; i++) {
+            s.checkBatteryAndNotify(device, 10, '0');
+            await tick();
+        }
+        const sends = lines.filter((l) => l.includes('sending Discord notification')).length;
+        const retries = lines.filter((l) => l.includes('will retry')).length;
+        const giveUps = lines.filter((l) => l.includes('not retrying')).length;
+        assertEquals(sends, 3, 'battery alert is attempted 3 times, not 4');
+        assertEquals(retries, 2, 'first two failures say they will retry');
+        assertEquals(giveUps, 1, 'third failure is not retried');
+
+        // Staleness: walk the timer path through the same wiring.
+        const s2 = makeServer();
+        s2.discordWebhookUrl = 'not a url';
+        const lines2 = [];
+        s2.log = (message, level) => lines2.push(`${level || 'INFO'}: ${message}`);
+        now = BASE;
+        s2.checkStaleness();           // enters active hours: grace anchor
+        await tick();
+        now = BASE + 60 * MIN;
+        for (let i = 0; i < 4; i++) {
+            s2.checkStaleness();
+            await tick();
+        }
+        assertEquals(lines2.filter((l) => l.includes('Silent for')).length, 3, 'staleness alert is attempted 3 times, not 4');
+        now = BASE;
+    }
+
 }
 
 main().then(() => {

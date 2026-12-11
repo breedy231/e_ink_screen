@@ -22,6 +22,8 @@
  * on the next calendar day or when charging clears the latch.
  */
 
+const { SendRetry } = require('./alert-retry');
+
 class BedtimeAlertState {
     /**
      * @param {object} [opts]
@@ -39,6 +41,31 @@ class BedtimeAlertState {
         this.timezone = timezone;
 
         this.lastAlertDate = null; // YYYY-MM-DD in local timezone; suppresses re-alert same evening
+        this.retry = new SendRetry(); // failed-send retries, per evening
+    }
+
+    /** True if `now` is inside the bedtime window (start inclusive, end exclusive). */
+    inWindow(now) {
+        const hour = this.getLocalHour(now);
+        return hour >= this.windowStartHour && hour < this.windowEndHour;
+    }
+
+    /**
+     * The Discord send for a notify decision failed: re-arm so the next
+     * evaluation inside the window tries again, up to 3 sends per evening.
+     * Never re-arms outside the window (a late failure is dropped, per
+     * Brendan 2026-12-10), nor after charging cleared the latch, nor for a
+     * send that is no longer the latest.
+     *
+     * @param {number} sendId the `sendId` from the notify decision
+     * @param {number} now epoch ms (caller passes Date.now(); parameterized for tests)
+     * @returns {boolean} true if the alert will be tried again
+     */
+    sendFailed(sendId, now) {
+        if (!this.retry.canRetry(sendId) || this.lastAlertDate !== this.retry.key) return false;
+        if (!this.inWindow(now)) return false;
+        this.lastAlertDate = null;
+        return true;
     }
 
     /**
@@ -77,7 +104,7 @@ class BedtimeAlertState {
      * @param {string|number} batteryLevel percent, as reported by the Kindle
      * @param {string} chargingStatus lipc isCharging value ("1" when charging)
      * @param {number} now epoch ms (caller passes Date.now(); parameterized for tests)
-     * @returns {{notify: boolean, level: number|null}}
+     * @returns {{notify: boolean, level: number|null, sendId?: number}}
      */
     evaluate(batteryLevel, chargingStatus, now) {
         const none = { notify: false, level: null };
@@ -87,7 +114,6 @@ class BedtimeAlertState {
         const level = parseInt(batteryLevel, 10);
         if (isNaN(level)) return none;
 
-        const localHour = this.getLocalHour(now);
         const localDate = this.getLocalDate(now);
 
         // Already charging: clear the latch and stay quiet.
@@ -96,11 +122,12 @@ class BedtimeAlertState {
         // low, it will re-alert.
         if (chargingStatus === '1') {
             this.lastAlertDate = null;
+            this.retry.reset(); // episode over: next unplug gets a fresh 3 tries
             return { ...none, level };
         }
 
         // Outside the bedtime window: no alert (but still report level).
-        if (localHour < this.windowStartHour || localHour >= this.windowEndHour) {
+        if (!this.inWindow(now)) {
             return { ...none, level };
         }
 
@@ -115,8 +142,9 @@ class BedtimeAlertState {
         }
 
         // Fire: set the latch and return notify.
+        const sendId = this.retry.begin(localDate);
         this.lastAlertDate = localDate;
-        return { notify: true, level };
+        return { notify: true, level, sendId };
     }
 }
 
