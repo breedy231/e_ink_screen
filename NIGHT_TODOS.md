@@ -1,6 +1,3 @@
-
-- scripts/backup-byos-db.sh:23 `${BYOS_BACKUP_DIR:-...}` passes a whitespace-only or `.` value through; `mkdir -p` makes a stray dir and prune-backups.py now refuses (exit 2). Also line 74: prune exit 1/2 now fails the whole job under `set -e` although the snapshot was written.
-
 - scripts/backup-byos-db.sh (end of run_backup): wire `prune-backups.py --max-age-hours 6` on both paths (Docker-down too) and pass exit 3 to ~/Projects/home-ai/scripts/job-alert.sh; left for a daytime session (spec 10).
 - scripts/backup-byos-db.sh (wiring for spec 10): do not pass prune-backups.py's exit 3 through `run_backup` unchanged (3 already means "snapshot has no devices", 2 integrity); run the age check outside it and map it to its own code. Also apply the two-consecutive-failure rule used for exit 4, or a Mac that was off overnight alerts at login.
 - scripts/backup-byos-db.sh:~90 on DST fall-back the repeated 01:xx hour can produce an identical `byos-YYYYMMDD-HHMMSS` name, so `mv` overwrites an earlier snapshot (seen by review, not reproduced).
@@ -8,3 +5,4 @@
 - server/pokemon-selector.js:137 `_loadHistory()` creates the history folder on a plain read (no history file yet), so a read under a cacheRoot creates the root; add an existsSync guard (spec 13 left the selector alone).
 - server/trmnl-service.js:~142 `downloadImage` reuses `requestTimeout` (15s in production, 100ms in the slow-render test) as the image socket idle timeout; harmless today, but a tight value could fail a background fetch that already finished rendering (spec 14 saw no such race, so left alone).
 - server/calendar-service.js:~110 (`mapEvents`) an all-day event with no DTEND makes `new Date(e.end).toISOString()` throw (node-ical sets no `end`), so the whole calendar falls to expired cache/mock; RFC 5545 says such an event lasts one day (e.g. `end ?? start + 1 day`, all-day only). Unchanged by spec 15.
+- scripts/prune-backups.py:111-114 comment says a whitespace-only BYOS_BACKUP_DIR "still differs" from backup-byos-db.sh (see NIGHT_TODOS.md); spec 16 made the shell script trim it, so that comment is stale.

@@ -53,6 +53,12 @@ case "$1" in
 esac
 `;
 
+// Stands in for python3 (the script calls it only to run prune-backups.py) so a
+// prune failure can be forced: exits with $FAKE_PRUNE_RC.
+const FAKE_PYTHON = `#!/bin/sh
+exit "$FAKE_PRUNE_RC"
+`;
+
 const ALERT_STUB = `#!/bin/sh
 { echo "TITLE=$1"; cat; echo "END"; } >> "$ALERT_LOG"
 `;
@@ -89,9 +95,18 @@ function withSandbox(fn) {
         };
         sb.state = path.join(sb.dest, '.alert-state');
         sb.run = (opts = {}) => {
+            // A fake python3 goes first on the PATH only for runs that force a prune result.
+            let pathDirs = bin;
+            if (opts.pruneRc !== undefined) {
+                const pyBin = path.join(root, 'bin-python');
+                fs.mkdirSync(pyBin, { recursive: true });
+                fs.writeFileSync(path.join(pyBin, 'python3'), FAKE_PYTHON, { mode: 0o755 });
+                pathDirs = `${pyBin}${path.delimiter}${bin}`;
+            }
             const env = {
                 ...process.env,
-                PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+                PATH: `${pathDirs}${path.delimiter}${process.env.PATH}`,
+                FAKE_PRUNE_RC: String(opts.pruneRc === undefined ? 0 : opts.pruneRc),
                 BYOS_BACKUP_DIR: sb.dest,
                 JOB_ALERT: stub,
                 ALERT_LOG: sb.alertLog,
@@ -102,7 +117,9 @@ function withSandbox(fn) {
             // Inherited overrides must never steer a test at the real thing.
             delete env.BYOS_BACKUP_STATE;
             delete env.BYOS_CONTAINER;
-            return spawnSync('bash', [SCRIPT], { encoding: 'utf8', env });
+            // `null` in opts.env means "unset this variable".
+            for (const [key, value] of Object.entries(env)) if (value === null) delete env[key];
+            return spawnSync('bash', [SCRIPT], { encoding: 'utf8', env, cwd: opts.cwd });
         };
         sb.alerts = () => (fs.existsSync(sb.alertLog)
             ? fs.readFileSync(sb.alertLog, 'utf8').split('END\n').filter(Boolean)
@@ -237,6 +254,77 @@ withSandbox((sb) => {
     check(r.stderr.includes('cannot alert'), 'says it could not alert', r.stderr);
     sb.run(DOWN);
     check(sb.alerts().length === 1, 'the alert goes out once the helper is back (latch was not set)', `${sb.alerts().length} alerts`);
+});
+
+// A throwaway HOME and a fresh empty working directory: the folder the script
+// picks must be <home>/byos-backups, and nothing may land in the cwd.
+function withHomeAndCwd(fn) {
+    withSandbox((sb) => {
+        const home = path.join(sb.root, 'home');
+        const cwd = path.join(sb.root, 'cwd');
+        fs.mkdirSync(home);
+        fs.mkdirSync(cwd);
+        fn(sb, home, cwd);
+    });
+}
+const homeSnapshots = (home) => {
+    const dir = path.join(home, 'byos-backups');
+    return fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => /^byos-\d{8}-\d{6}\.sqlite$/.test(n)) : [];
+};
+
+console.log('\nBYOS_BACKUP_DIR unset, empty, blank, "." or "./": the default folder, nothing in the cwd');
+for (const [label, value] of [['unset', null], ['empty', ''], ['whitespace only', '   '], ['"."', '.'], ['"./"', './'], ['"." with padding', '  .  '], ['tab only', '\t'], ['newline only', '\n']]) {
+    withHomeAndCwd((sb, home, cwd) => {
+        const r = sb.run({ cwd, env: { HOME: home, BYOS_BACKUP_DIR: value } });
+        check(r.status === 0, `${label}: exit code 0`, `status ${r.status}: ${r.stderr}`);
+        check(homeSnapshots(home).length === 1, `${label}: the snapshot is in <HOME>/byos-backups`, fs.readdirSync(home).join(', '));
+        check(fs.readdirSync(cwd).length === 0, `${label}: nothing was written to the current directory`, fs.readdirSync(cwd).join(', '));
+    });
+}
+
+console.log('\nBYOS_BACKUP_DIR with surrounding whitespace and a real path: that path, trimmed');
+withHomeAndCwd((sb, home, cwd) => {
+    const r = sb.run({ cwd, env: { HOME: home, BYOS_BACKUP_DIR: `  ${sb.dest}  ` } });
+    check(r.status === 0, 'exit code 0', `status ${r.status}: ${r.stderr}`);
+    check(sb.snapshots().length === 1, 'the snapshot is in the trimmed path', sb.files().join(', '));
+    check(fs.readdirSync(cwd).length === 0 && !fs.existsSync(path.join(home, 'byos-backups')), 'no stray folders elsewhere');
+});
+
+console.log('\nBYOS_BACKUP_DIR a real path: used as given (unchanged)');
+withHomeAndCwd((sb, home, cwd) => {
+    const r = sb.run({ cwd, env: { HOME: home } });
+    check(r.status === 0 && sb.snapshots().length === 1, 'the snapshot is in the given folder', `status ${r.status}`);
+    check(!fs.existsSync(path.join(home, 'byos-backups')), 'the default folder is not created');
+});
+
+console.log('\nprune-backups.py fails after the snapshot was written');
+for (const pruneRc of [1, 2]) {
+    withSandbox((sb) => {
+        const r = sb.run({ pruneRc });
+        check(r.status === 5, `prune exit ${pruneRc}: the run exits 5`, `status ${r.status}`);
+        check(sb.snapshots().length === 1, `prune exit ${pruneRc}: the snapshot is kept`, sb.files().join(', '));
+        check(r.stderr.includes(`snapshot saved, but pruning old backups failed (prune-backups.py exit ${pruneRc}) - old backups are not being removed`),
+            `prune exit ${pruneRc}: the warning names the pruner's code`, r.stderr);
+        check(sb.alerts().length === 1 && /exit 5\b/.test(sb.alerts()[0]), `prune exit ${pruneRc}: alerts at once, as exit 5`, sb.alerts().join('|'));
+        check(sb.alerts()[0] && !sb.alerts()[0].includes('Newest good backup: none'), `prune exit ${pruneRc}: the alert knows the new snapshot exists`, sb.alerts().join('|'));
+    });
+}
+withSandbox((sb) => {
+    const r = sb.run({ pruneRc: 0 });
+    check(r.status === 0 && sb.alerts().length === 0, 'prune exit 0: exit 0, no alert (unchanged)', `status ${r.status}`);
+});
+withSandbox((sb) => {
+    sb.run({ pruneRc: 1 });
+    sb.run({ pruneRc: 1 });
+    check(sb.alerts().length === 1, 'a repeated prune failure is held to one alert (normal 24h latch)', `${sb.alerts().length} alerts`);
+    const ok = sb.run();
+    check(ok.status === 0 && !fs.existsSync(sb.state), 'the next good run clears the latch');
+});
+withSandbox((sb) => {
+    // Exit 2 from the pruner must not be mistaken for the integrity failure (also 2).
+    const r = sb.run({ pruneRc: 2 });
+    check(r.status !== 2, 'a prune exit 2 is not reported as the integrity exit 2', `status ${r.status}`);
+    check(!sb.files().some((n) => n.endsWith('.corrupt')), 'and nothing is marked corrupt');
 });
 
 console.log(`\n${testsPassed} passed, ${testsFailed} failed`);

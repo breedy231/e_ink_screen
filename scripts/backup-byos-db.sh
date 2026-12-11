@@ -27,17 +27,29 @@
 #     per 24 hours (a different exit code alerts again at once). The next
 #     successful run clears it.
 # Exit codes: 0 ok, 2 integrity check failed, 3 snapshot has no devices,
-# 4 container not running, anything else from docker / prune-backups.py.
+# 4 container not running, 5 snapshot kept but prune-backups.py failed (old
+# backups are not being removed; the disk slowly fills), anything else from
+# docker.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONTAINER="${BYOS_CONTAINER:-prod-app-1}"
 DB_IN_CONTAINER="${BYOS_DB_PATH:-database/storage/database.sqlite}"
-DEST_DIR="${BYOS_BACKUP_DIR:-$HOME/byos-backups}"
+# Backup folder: BYOS_BACKUP_DIR with surrounding whitespace trimmed. Unset,
+# empty, blank, "." and "./" all mean the default, so a stray value can never
+# make mkdir create a folder in the current directory (or one named "   ") that
+# prune-backups.py would then refuse.
+DEST_DIR="${BYOS_BACKUP_DIR-}"
+DEST_DIR="${DEST_DIR#"${DEST_DIR%%[![:space:]]*}"}"
+DEST_DIR="${DEST_DIR%"${DEST_DIR##*[![:space:]]}"}"
+case "$DEST_DIR" in
+  ''|.|./) DEST_DIR="$HOME/byos-backups" ;;
+esac
 # Overridable so tests (and a manual dry run) can point at a stub.
 JOB_ALERT="${JOB_ALERT:-$HOME/Projects/home-ai/scripts/job-alert.sh}"
 STATE_FILE="${BYOS_BACKUP_STATE:-$DEST_DIR/.alert-state}"
 EXIT_NOT_RUNNING=4
+EXIT_PRUNE_FAILED=5
 REALERT_SECS=86400
 
 # The backup itself. Runs in a subshell (see the bottom of this file), so
@@ -92,7 +104,15 @@ run_backup() {
 
   # Tiered retention: 24 hourly + 14 daily + 8 weekly. Only touches files
   # matching byos-YYYYMMDD-HHMMSS.sqlite.
-  python3 "$REPO_ROOT/scripts/prune-backups.py" "$DEST_DIR"
+  # The snapshot is safe on disk by now, so a pruner failure must not look like
+  # "no backup" (prune-backups.py exits 2 for a refused folder, the same code
+  # as the integrity check above). Capture its code instead of tripping set -e.
+  prune_rc=0
+  python3 "$REPO_ROOT/scripts/prune-backups.py" "$DEST_DIR" || prune_rc=$?
+  if [ "$prune_rc" -ne 0 ]; then
+    echo "[backup-byos] snapshot saved, but pruning old backups failed (prune-backups.py exit $prune_rc) - old backups are not being removed" >&2
+    exit "$EXIT_PRUNE_FAILED"
+  fi
 }
 
 # Reads one numeric field from the latch file; prints nothing if absent.
