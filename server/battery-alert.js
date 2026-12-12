@@ -15,15 +15,20 @@ const LOW_BATTERY_THRESHOLD = 15;   // start warning at or below this
 const CRITICAL_THRESHOLD = 5;       // "Critical" rather than "Low"
 const BUCKET_SIZE = 5;
 
-const { SendRetry } = require('./alert-retry');
+const { SendRetry, MAX_SEND_ATTEMPTS } = require('./alert-retry');
 
 class BatteryAlertState {
     constructor() {
         this.lastNotifiedBucket = null; // last 5%-bucket we notified at
-        // Failed-send retries: 3 tries per discharge episode (spec 09), shared
-        // across buckets, until reset() ends the episode. A new, lower bucket
-        // always gets its first send.
+        // Failed-send retries: 3 tries per bucket (specs 09, 17). A new, lower
+        // bucket starts its own count, so a failing 10% alert cannot use up the
+        // tries the more urgent 5% alert needs. reset() ends the episode.
+        // `tries` is the real per-bucket budget: a bucket re-entered after a
+        // lower one failed (latch fell back) still stops at 3. `retry` only
+        // supplies the latest send's id and restore value (its own count
+        // restarts on a bucket change, so it can't enforce this alone).
         this.retry = new SendRetry();
+        this.tries = new Map();
         this.sentBucket = null; // bucket of the latest send
     }
 
@@ -31,11 +36,12 @@ class BatteryAlertState {
     reset() {
         this.lastNotifiedBucket = null;
         this.retry.reset();
+        this.tries.clear();
     }
 
     /**
      * The Discord send for a notify decision failed: re-arm so the next reading
-     * in that bucket tries again. No-op (false) if the episode's 3 sends are
+     * in that bucket tries again. No-op (false) if the bucket's 3 sends are
      * used, or the send is not the latest (a lower bucket has fired since) or
      * its episode ended (charged or recovered while it was in flight).
      *
@@ -43,7 +49,8 @@ class BatteryAlertState {
      * @returns {boolean} true if the alert will be tried again
      */
     sendFailed(sendId) {
-        if (!this.retry.canRetry(sendId) || this.lastNotifiedBucket !== this.sentBucket) return false;
+        if (!this.retry.canRetry(sendId) || this.tries.get(this.sentBucket) >= MAX_SEND_ATTEMPTS
+            || this.lastNotifiedBucket !== this.sentBucket) return false;
         this.lastNotifiedBucket = this.retry.restore;
         return true;
     }
@@ -77,8 +84,9 @@ class BatteryAlertState {
             return { ...none, level, bucket };
         }
 
-        const sendId = this.retry.begin(null, this.lastNotifiedBucket);
+        const sendId = this.retry.begin(bucket, this.lastNotifiedBucket);
         this.sentBucket = bucket;
+        this.tries.set(bucket, (this.tries.get(bucket) || 0) + 1);
         this.lastNotifiedBucket = bucket;
 
         const critical = level <= CRITICAL_THRESHOLD;
