@@ -4,10 +4,11 @@
  *
  * Failed sends are retried up to MAX_SEND_ATTEMPTS tries per episode: the first
  * try plus two retries, one per later evaluation. After that the latch stays
- * set until the episode ends, exactly as it did before retries existed. (A
- * battery episode can still fire a first send for each new, lower bucket.) Retries
- * ride on the next evaluation, so battery/bedtime retry only if the Kindle
- * polls again; staleness and trmnl-staleness run on timers/polls of their own.
+ * set until the episode ends, exactly as it did before retries existed. The
+ * battery alert is the exception: it counts tries per level (spec 17), so each
+ * of its levels gets 3. Retries ride on the next evaluation, so battery and
+ * bedtime retry only if the Kindle polls again; staleness and
+ * trmnl-staleness run on timers/polls of their own.
  *
  * Each send gets an id. A failure only counts if it belongs to the LATEST send:
  * Discord calls are async (10s timeout), so by the time a failure comes back a

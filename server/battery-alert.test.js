@@ -130,7 +130,7 @@ function runTests() {
         assertEquals(s.evaluate(8, '0').notify, true, 'next bucket still alerts');
     }
 
-    console.log('\nTest 11: Try count resets when the episode ends; a lower bucket shares the budget');
+    console.log('\nTest 11: Try count resets when the episode ends');
     {
         const s = new BatteryAlertState();
         s.evaluate(12, '0'); s.sendFailed(s.retry.id);
@@ -139,13 +139,77 @@ function runTests() {
         s.evaluate(90, '1');                 // charged: episode over
         assertEquals(s.evaluate(12, '0').notify, true, 'new episode alerts again');
         assertEquals(s.sendFailed(s.retry.id), true, 'and gets a fresh 3 tries');
+    }
 
-        const t = new BatteryAlertState();
-        t.evaluate(12, '0'); t.sendFailed(t.retry.id);
-        t.evaluate(12, '0'); t.sendFailed(t.retry.id);
-        t.evaluate(12, '0'); t.sendFailed(t.retry.id); // bucket 10 exhausted
-        assertEquals(t.evaluate(4, '0').notify, true, 'a lower bucket still gets its first send');
-        assertEquals(t.sendFailed(t.retry.id), false, 'but the 3 tries are per discharge episode, not per bucket');
+    console.log('\nTest 11b: Each level has its own 3 tries (spec 17)');
+    {
+        const s = new BatteryAlertState();
+        // 10% level: 3 failed tries, then it stays latched.
+        for (let i = 1; i <= 3; i++) {
+            assertEquals(s.evaluate(12, '0').notify, true, `10% try ${i} fires`);
+            assertEquals(s.sendFailed(s.retry.id), i < 3, `10% failure ${i} ${i < 3 ? 're-arms' : 'does not re-arm'}`);
+        }
+        assertEquals(s.evaluate(12, '0').notify, false, '10% stays latched after 3 failures');
+        // 5% level: fresh budget, a full 3 tries.
+        for (let i = 1; i <= 3; i++) {
+            assertEquals(s.evaluate(7, '0').notify, true, `5% try ${i} fires`);
+            assertEquals(s.sendFailed(s.retry.id), i < 3, `5% failure ${i} ${i < 3 ? 're-arms' : 'does not re-arm'}`);
+        }
+        assertEquals(s.evaluate(7, '0').notify, false, '5% stays latched after 3 failures');
+        // 0% level: fresh budget again.
+        assertEquals(s.evaluate(3, '0').notify, true, '0% level still gets its first send');
+        assertEquals(s.sendFailed(s.retry.id), true, 'and can be retried');
+    }
+
+    console.log('\nTest 11c: A lower level starts fresh even if the level above had tries left');
+    {
+        const s = new BatteryAlertState();
+        s.evaluate(12, '0'); s.sendFailed(s.retry.id); // 10%: one failure, 2 tries left
+        assertEquals(s.evaluate(7, '0').notify, true, '5% fires');
+        assertEquals(s.sendFailed(s.retry.id), true, '5% failure 1 re-arms');
+        assertEquals(s.evaluate(7, '0').notify, true, '5% try 2 fires');
+        assertEquals(s.sendFailed(s.retry.id), true, '5% failure 2 re-arms');
+        assertEquals(s.evaluate(7, '0').notify, true, '5% try 3 fires');
+        assertEquals(s.sendFailed(s.retry.id), false, '5% failure 3 does not re-arm');
+    }
+
+    console.log('\nTest 11d: A success at one level latches that level only');
+    {
+        const s = new BatteryAlertState();
+        s.evaluate(12, '0'); // 10% succeeds (caller does nothing)
+        assertEquals(s.evaluate(11, '0').notify, false, '10% is latched');
+        assertEquals(s.evaluate(7, '0').notify, true, '5% fires');
+        assertEquals(s.sendFailed(s.retry.id), true, '5% failure re-arms');
+        assertEquals(s.evaluate(11, '0').notify, false, '10% is still latched, not re-sent');
+        assertEquals(s.evaluate(7, '0').notify, true, '5% retries');
+        // 5% succeeds on the retry: latched.
+        assertEquals(s.evaluate(6, '0').notify, false, '5% latched after its success');
+    }
+
+    console.log('\nTest 11e: A level re-entered after a lower level failed keeps its count');
+    {
+        // 10% fails twice; 5% fires and fails (so the latch falls back and a
+        // sagging reading can land in the 10% bucket again).
+        const s = new BatteryAlertState();
+        s.evaluate(12, '0'); s.sendFailed(s.retry.id);
+        s.evaluate(12, '0'); s.sendFailed(s.retry.id);
+        s.evaluate(7, '0');  s.sendFailed(s.retry.id);
+        assertEquals(s.evaluate(12, '0').notify, true, '10% fires a third and last time');
+        assertEquals(s.sendFailed(s.retry.id), false, 'third 10% failure does not re-arm: 3 per level, not per visit');
+        assertEquals(s.evaluate(12, '0').notify, false, '10% stays latched');
+    }
+
+    console.log('\nTest 11f: A late failure of a passed level is ignored; counts reset on recovery');
+    {
+        const s = new BatteryAlertState();
+        const ten = s.evaluate(12, '0');
+        s.evaluate(7, '0');
+        assertEquals(s.sendFailed(ten.sendId), false, 'late 10% failure ignored once 5% has fired');
+        s.evaluate(90, '0'); // recovered
+        for (let i = 1; i <= 3; i++) {
+            assertEquals(s.evaluate(12, '0').notify, true, `new episode: 10% try ${i} fires`);
+            assertEquals(s.sendFailed(s.retry.id), i < 3, `failure ${i} ${i < 3 ? 're-arms' : 'does not re-arm'}`);
+        }
     }
 
     console.log('\nTest 12: sendFailed is a no-op when nothing is pending');
