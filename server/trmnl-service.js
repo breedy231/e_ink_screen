@@ -34,6 +34,8 @@ class TrmnlService {
         // tripped the staleness alert while the Mac was perfectly healthy.
         this.requestTimeout = options.requestTimeout || 15000;
         this.renderTimeout = options.renderTimeout || 120000;
+        // Socket idle timeout for the PNG download, once BYOS has finished rendering.
+        this.imageTimeout = options.imageTimeout || 15000;
         this._inflight = null;
         this.mockData = options.mockData || false;
 
@@ -144,7 +146,7 @@ class TrmnlService {
             const client = resolvedUrl.protocol === 'https:' ? https : http;
             const tempPath = `${this.getScreenPath()}.tmp`;
 
-            const req = client.get(resolvedUrl, { timeout: this.requestTimeout }, (res) => {
+            const req = client.get(resolvedUrl, { timeout: this.imageTimeout }, (res) => {
                 if (res.statusCode !== 200) {
                     res.resume();
                     reject(new Error(`TRMNL image download returned HTTP ${res.statusCode}`));
@@ -173,7 +175,7 @@ class TrmnlService {
             });
 
             req.on('timeout', () => {
-                req.destroy(new Error(`TRMNL image download timed out after ${this.requestTimeout}ms`));
+                req.destroy(new Error(`TRMNL image download timed out after ${this.imageTimeout}ms`));
             });
             req.on('error', reject);
         });

@@ -45,6 +45,7 @@ for (const tool of ['bash', 'sqlite3', 'python3']) {
 // says whether the container is "up"; FAKE_DB is the file `docker cp` hands
 // back as the snapshot.
 const FAKE_DOCKER = `#!/bin/sh
+[ -z "$DOCKER_LOG" ] || echo "$*" >> "$DOCKER_LOG"
 case "$1" in
   inspect) [ "$FAKE_RUNNING" = 1 ] && echo true || { echo "Error: No such object" >&2; exit 1; } ;;
   exec) exit 0 ;;
@@ -55,8 +56,16 @@ esac
 
 // Stands in for python3 (the script calls it only to run prune-backups.py) so a
 // prune failure can be forced: exits with $FAKE_PRUNE_RC.
+// Logs its arguments to $PY_LOG so a test can see which calls were made.
 const FAKE_PYTHON = `#!/bin/sh
+[ -z "$PY_LOG" ] || echo "$*" >> "$PY_LOG"
 exit "$FAKE_PRUNE_RC"
+`;
+
+// Stands in for date so a run gets a fixed snapshot name: $FAKE_DATE for the
+// name format, the real date for anything else (the alert path uses +%s).
+const FAKE_DATE_SCRIPT = `#!/bin/sh
+if [ "$1" = "+%Y%m%d-%H%M%S" ]; then echo "$FAKE_DATE"; else exec /bin/date "$@"; fi
 `;
 
 const ALERT_STUB = `#!/bin/sh
@@ -94,6 +103,21 @@ function withSandbox(fn) {
             env: {}
         };
         sb.state = path.join(sb.dest, '.alert-state');
+        sb.dockerLog = path.join(root, 'docker.log');
+        sb.pyLog = path.join(root, 'python.log');
+        sb.pyCalls = () => (fs.existsSync(sb.pyLog)
+            ? fs.readFileSync(sb.pyLog, 'utf8').split('\n').filter(Boolean)
+            : []);
+        sb.ageChecks = () => sb.pyCalls().filter((c) => c.includes('--max-age-hours'));
+        // A snapshot-named empty file; `hoursAgo` null means the year-2020 one.
+        sb.addSnapshot = (hoursAgo) => {
+            fs.mkdirSync(sb.dest, { recursive: true });
+            const stamp = hoursAgo === null ? '20200101-000000' : localStamp(new Date(Date.now() - hoursAgo * 3600 * 1000));
+            fs.writeFileSync(path.join(sb.dest, `byos-${stamp}.sqlite`), '');
+        };
+        sb.dockerCalls = () => (fs.existsSync(sb.dockerLog)
+            ? fs.readFileSync(sb.dockerLog, 'utf8').split('\n').filter(Boolean)
+            : []);
         sb.run = (opts = {}) => {
             // A fake python3 goes first on the PATH only for runs that force a prune result.
             let pathDirs = bin;
@@ -103,8 +127,17 @@ function withSandbox(fn) {
                 fs.writeFileSync(path.join(pyBin, 'python3'), FAKE_PYTHON, { mode: 0o755 });
                 pathDirs = `${pyBin}${path.delimiter}${bin}`;
             }
+            if (opts.fixedDate !== undefined) {
+                const dateBin = path.join(root, 'bin-date');
+                fs.mkdirSync(dateBin, { recursive: true });
+                fs.writeFileSync(path.join(dateBin, 'date'), FAKE_DATE_SCRIPT, { mode: 0o755 });
+                pathDirs = `${dateBin}${path.delimiter}${pathDirs}`;
+            }
             const env = {
                 ...process.env,
+                DOCKER_LOG: sb.dockerLog,
+                PY_LOG: sb.pyLog,
+                FAKE_DATE: opts.fixedDate || '',
                 PATH: `${pathDirs}${path.delimiter}${process.env.PATH}`,
                 FAKE_PRUNE_RC: String(opts.pruneRc === undefined ? 0 : opts.pruneRc),
                 BYOS_BACKUP_DIR: sb.dest,
@@ -139,7 +172,17 @@ function withSandbox(fn) {
     }
 }
 
-const DOWN = { running: false };
+// Container down. The age check is stubbed to "backups are fresh" (fake python3
+// exits 0), so the older tests keep testing the plain exit-4 path; the
+// stale-backup rows below use DOWN_REAL, which runs the real prune-backups.py.
+const DOWN = { running: false, pruneRc: 0 };
+const DOWN_REAL = { running: false };
+
+// YYYYMMDD-HHMMSS in the machine's local time, the format `date` writes in the script.
+function localStamp(d) {
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
 
 // ---- tests ----------------------------------------------------------------
 
@@ -325,6 +368,134 @@ withSandbox((sb) => {
     const r = sb.run({ pruneRc: 2 });
     check(r.status !== 2, 'a prune exit 2 is not reported as the integrity exit 2', `status ${r.status}`);
     check(!sb.files().some((n) => n.endsWith('.corrupt')), 'and nothing is marked corrupt');
+});
+
+console.log('\nthe repeated clock hour on DST fall-back: a snapshot with the same name is never overwritten');
+const FIXED = '20261101-010500';
+withSandbox((sb) => {
+    fs.mkdirSync(sb.dest, { recursive: true });
+    const existing = path.join(sb.dest, `byos-${FIXED}.sqlite`);
+    fs.writeFileSync(existing, 'the earlier snapshot');
+    const r = sb.run({ fixedDate: FIXED });
+    check(r.status === 0, 'same name already there: exit code 0 (a skip is a success)', `status ${r.status}: ${r.stderr}`);
+    check(fs.readFileSync(existing, 'utf8') === 'the earlier snapshot', 'the earlier snapshot is not overwritten');
+    check(!sb.dockerCalls().some((c) => c.startsWith('cp ')), 'no docker cp was made', sb.dockerCalls().join(' | '));
+    check(!sb.dockerCalls().some((c) => c.startsWith('exec ')), 'no docker exec was made', sb.dockerCalls().join(' | '));
+    check(sb.alerts().length === 0, 'no alert');
+    check(!fs.existsSync(sb.state), 'no latch file');
+    check(r.stderr.includes(`already exists (clock went back?) - skipping this run`) && r.stderr.includes(existing), 'says it is skipping, on stderr', r.stderr);
+    check(sb.files().join(',') === `byos-${FIXED}.sqlite`, 'nothing else was written', sb.files().join(', '));
+});
+withSandbox((sb) => {
+    const r = sb.run({ fixedDate: FIXED });
+    check(r.status === 0, 'no file with that name: exit code 0', `status ${r.status}: ${r.stderr}`);
+    check(sb.files().includes(`byos-${FIXED}.sqlite`), 'a normal backup is written under the fixed name', sb.files().join(', '));
+    check(sb.dockerCalls().some((c) => c.startsWith('cp ')), 'docker cp was called');
+    check(!r.stderr.includes('skipping this run'), 'no skip message');
+});
+withSandbox((sb) => {
+    fs.mkdirSync(sb.dest, { recursive: true });
+    const other = path.join(sb.dest, 'byos-20261101-010459.sqlite');
+    fs.writeFileSync(other, 'a different second');
+    const r = sb.run({ fixedDate: FIXED });
+    check(r.status === 0, 'existing file is a different second: exit code 0', `status ${r.status}: ${r.stderr}`);
+    check(fs.readFileSync(other, 'utf8') === 'a different second', 'the other snapshot is untouched');
+    check(sb.files().includes(`byos-${FIXED}.sqlite`), 'and a normal backup is written', sb.files().join(', '));
+});
+
+withSandbox((sb) => {
+    // exit 0 only ends the backup subshell, so the skip takes the normal success path.
+    sb.run(DOWN);
+    sb.run(DOWN);
+    check(fs.existsSync(sb.state), 'outage is latched before the skip');
+    fs.writeFileSync(path.join(sb.dest, `byos-${FIXED}.sqlite`), 'the earlier snapshot');
+    const r = sb.run({ fixedDate: FIXED });
+    check(r.status === 0 && r.stderr.includes('skipping this run'), 'skip with a latch present: exit 0', `status ${r.status}`);
+    check(!fs.existsSync(sb.state), 'the skip clears the latch, like any success');
+    check(sb.alerts().length === 1, 'and sends no new alert', `${sb.alerts().length} alerts`);
+});
+
+console.log('\nstale-backup check while the container is down (spec 23)');
+withSandbox((sb) => {
+    sb.addSnapshot(1);
+    let r = sb.run(DOWN_REAL);
+    check(r.status === 4, 'newest backup 1 hour old: exit 4, unchanged', `status ${r.status}: ${r.stderr}`);
+    check(sb.alerts().length === 0, 'first run: no alert');
+    r = sb.run(DOWN_REAL);
+    check(r.status === 4 && sb.alerts().length === 1, 'second run: still exit 4, one alert', `status ${r.status}, ${sb.alerts().length} alerts`);
+    check(sb.alerts()[0].includes('exit 4,'), 'the alert says exit 4', sb.alerts()[0]);
+});
+withSandbox((sb) => {
+    sb.addSnapshot(null);
+    let r = sb.run(DOWN_REAL);
+    check(r.status === 6, 'newest backup from 2020, first run: exit 6', `status ${r.status}: ${r.stderr}`);
+    check(sb.alerts().length === 0, 'first run: no alert (failures = 1; may be the login run)', `${sb.alerts().length} alerts`);
+    r = sb.run(DOWN_REAL);
+    check(r.status === 6, 'second run in a row: exit 6', `status ${r.status}`);
+    check(sb.alerts().length === 1, 'second run: one alert', `${sb.alerts().length} alerts`);
+    const alert = sb.alerts()[0] || '';
+    check(/hours old/.test(alert), 'the alert body carries the "hours old" line', alert);
+    check(alert.includes('exit 6, 2 failed run(s) in a row'), 'and the exit code and count', alert);
+    check(alert.includes('is not running'), 'and the container message', alert);
+    r = sb.run(DOWN_REAL);
+    check(r.status === 6 && sb.alerts().length === 1, 'third run right after: exit 6, no second alert (24h latch)', `status ${r.status}, ${sb.alerts().length} alerts`);
+    check(sb.snapshots().length === 1, 'the stale snapshot is kept, not pruned away', sb.files().join(', '));
+    sb.backdateAlert(24 * 3600 + 60);
+    sb.run(DOWN_REAL);
+    check(sb.alerts().length === 2, 'it alerts again after 24 hours', `${sb.alerts().length} alerts`);
+});
+withSandbox((sb) => {
+    let r = sb.run(DOWN_REAL);
+    check(r.status === 6, 'no backups at all, first run: exit 6', `status ${r.status}: ${r.stderr}`);
+    check(sb.alerts().length === 0, 'first run: no alert');
+    r = sb.run(DOWN_REAL);
+    check(r.status === 6 && sb.alerts().length === 1, 'second run: exit 6, alert', `status ${r.status}, ${sb.alerts().length} alerts`);
+    check(/no backup found/.test(sb.alerts()[0] || ''), 'the alert says no backup was found', sb.alerts()[0]);
+});
+withSandbox((sb) => {
+    // An outage first latched as exit 4 (fresh backup) turns into exit 6 as the backup ages.
+    sb.addSnapshot(1);
+    sb.run(DOWN_REAL);
+    sb.run(DOWN_REAL);
+    check(sb.alerts().length === 1, 'exit 4 outage is latched');
+    fs.rmSync(path.join(sb.dest, fs.readdirSync(sb.dest).find((n) => n.endsWith('.sqlite'))));
+    sb.addSnapshot(null);
+    const r = sb.run(DOWN_REAL);
+    check(r.status === 6 && sb.alerts().length === 2, 'the code changing to 6 alerts at once', `status ${r.status}, ${sb.alerts().length} alerts`);
+});
+withSandbox((sb) => {
+    const r = sb.run({ pruneRc: 0 });
+    check(r.status === 0, 'container up, backup succeeds: exit 0', `status ${r.status}`);
+    check(sb.ageChecks().length === 0, 'the age check is not run', sb.pyCalls().join(' | '));
+    check(sb.pyCalls().length === 1, 'only the usual prune call is made', sb.pyCalls().join(' | '));
+});
+withSandbox((sb) => {
+    sb.addSnapshot(null);
+    const r = sb.run({ ...DOWN, pruneRc: 0 });
+    check(r.status === 4, 'age check exits 0: the exit stays 4', `status ${r.status}`);
+    check(sb.ageChecks().length === 1 && /--max-age-hours 6 /.test(sb.ageChecks()[0]) && sb.ageChecks()[0].endsWith(sb.dest), 'it is called with --max-age-hours 6 and the backup dir', sb.pyCalls().join(' | '));
+});
+withSandbox((sb) => {
+    sb.addSnapshot(null);
+    sb.run({ ...DOWN, pruneRc: 1 });
+    const r = sb.run({ ...DOWN, pruneRc: 1 });
+    check(r.status === 4, 'age check itself exits 1: the exit stays 4', `status ${r.status}`);
+    check(/age check could not run \(prune-backups\.py exit 1\)/.test(r.stderr), 'and a line says the check could not run', r.stderr);
+    check(sb.alerts().length === 1 && sb.alerts()[0].includes('age check could not run'), 'the alert carries that line', sb.alerts()[0]);
+});
+withSandbox((sb) => {
+    sb.addSnapshot(null);
+    const r = sb.run({ ...DOWN, pruneRc: 2 });
+    check(r.status === 4 && /exit 2\)/.test(r.stderr), 'age check exits 2: the exit stays 4, check could not run', `status ${r.status}: ${r.stderr}`);
+});
+withSandbox((sb) => {
+    let r = sb.run({ db: sb.db.garbage, pruneRc: 0 });
+    check(r.status === 2 && sb.alerts().length === 1, 'integrity failure: exit 2, alert on the first run (unchanged)', `status ${r.status}`);
+    r = sb.run({ db: sb.db.empty, pruneRc: 0 });
+    check(r.status === 3 && sb.alerts().length === 2, 'no devices: exit 3, alert on the first run (unchanged)', `status ${r.status}`);
+    r = sb.run({ pruneRc: 1 });
+    check(r.status === 5 && sb.alerts().length === 3, 'prune failed: exit 5, alert (unchanged)', `status ${r.status}`);
+    check(sb.ageChecks().length === 0, 'none of those ran the age check', sb.pyCalls().join(' | '));
 });
 
 console.log(`\n${testsPassed} passed, ${testsFailed} failed`);

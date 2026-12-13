@@ -21,15 +21,17 @@
 # nobody reads:
 #   - any non-zero exit alerts, including "container not running" (exit 4;
 #     it used to print "nothing to back up" and exit 0).
-#   - "container not running" alerts only on the 2nd consecutive failed run:
-#     the job also runs at login, when Docker may not be up yet.
+#   - "container not running" (4) and "backups more than 6 hours old while the
+#     container is down" (6) alert only on the 2nd consecutive failed run: the
+#     job also runs at login, when Docker may not be up yet.
 #   - a latch in $DEST_DIR/.alert-state holds an ongoing outage to one alert
 #     per 24 hours (a different exit code alerts again at once). The next
 #     successful run clears it.
 # Exit codes: 0 ok, 2 integrity check failed, 3 snapshot has no devices,
 # 4 container not running, 5 snapshot kept but prune-backups.py failed (old
-# backups are not being removed; the disk slowly fills), anything else from
-# docker.
+# backups are not being removed; the disk slowly fills), 6 backups are more
+# than 6 hours old while the container is down (the age check runs only on
+# exit 4; it replaces 4 with 6), anything else from docker.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -50,6 +52,8 @@ JOB_ALERT="${JOB_ALERT:-$HOME/Projects/home-ai/scripts/job-alert.sh}"
 STATE_FILE="${BYOS_BACKUP_STATE:-$DEST_DIR/.alert-state}"
 EXIT_NOT_RUNNING=4
 EXIT_PRUNE_FAILED=5
+EXIT_STALE=6
+MAX_AGE_HOURS=6
 REALERT_SECS=86400
 
 # The backup itself. Runs in a subshell (see the bottom of this file), so
@@ -64,6 +68,14 @@ run_backup() {
 
   TS="$(date +%Y%m%d-%H%M%S)"
   DEST="$DEST_DIR/byos-$TS.sqlite"
+  # When the clocks fall back the 01:xx hour happens twice, and a run on the
+  # same second as one from the first pass would get the same name; the final
+  # mv would silently replace that snapshot. The earlier one is at most an hour
+  # old, which is all the hourly job promises, so skip this run. A success.
+  if [ -e "$DEST" ]; then
+    echo "[backup-byos] $DEST already exists (clock went back?) - skipping this run" >&2
+    exit 0
+  fi
   TMP="$DEST.partial"
   SNAPSHOT_IN_CONTAINER="/tmp/byos-backup-$TS.sqlite"
 
@@ -131,6 +143,24 @@ set +e
 ( set -e; run_backup ) 2>"$ERR_LOG"
 rc=$?
 set -e
+
+# Docker down says nothing about how old the newest backup is. Ask the pruner
+# (exit 3 = older than MAX_AGE_HOURS, or none at all) and give that its own
+# code: 3 already means "snapshot has no devices". Only for exit 4: the other
+# failures alert on the first run and a backup was attempted. The pruner's
+# stderr goes to the same log, so the "N hours old" line lands in the alert.
+# The pruner applies the usual retention too (it only ever removes what a
+# normal run would), and a pruner exit of 1 or 2 is reported as "could not run".
+if [ "$rc" -eq "$EXIT_NOT_RUNNING" ]; then
+  age_rc=0
+  python3 "$REPO_ROOT/scripts/prune-backups.py" --max-age-hours "$MAX_AGE_HOURS" "$DEST_DIR" 2>>"$ERR_LOG" || age_rc=$?
+  if [ "$age_rc" -eq 3 ]; then
+    rc="$EXIT_STALE"
+  elif [ "$age_rc" -ne 0 ]; then
+    echo "[backup-byos] age check could not run (prune-backups.py exit $age_rc)" >>"$ERR_LOG"
+  fi
+fi
+
 cat "$ERR_LOG" >&2
 
 if [ "$rc" -eq 0 ]; then
@@ -148,7 +178,9 @@ last_alert_rc="$(state_get last_alert_rc)"
 now="$(date +%s)"
 
 threshold=1
-[ "$rc" -eq "$EXIT_NOT_RUNNING" ] && threshold=2
+if [ "$rc" -eq "$EXIT_NOT_RUNNING" ] || [ "$rc" -eq "$EXIT_STALE" ]; then
+  threshold=2
+fi
 
 should_alert=0
 if [ "$failures" -ge "$threshold" ]; then

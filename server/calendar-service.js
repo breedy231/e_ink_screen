@@ -111,14 +111,23 @@ class CalendarService {
     mapEvents(vevents) {
         return vevents.map((e) => {
             const start = new Date(e.start);
-            const end = new Date(e.end);
+            const allDay = e.datetype === 'date';
+            // node-ical sets no `end` when the VEVENT has no DTEND. RFC 5545:
+            // a date-only event then lasts one day, a timed one has no length.
+            // Built from local fields: a DST day is 23 or 25 hours long.
+            let end = e.end == null ? null : new Date(e.end);
+            if (end === null || Number.isNaN(end.getTime())) {
+                end = allDay
+                    ? new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1)
+                    : new Date(start);
+            }
             const event = {
                 summary: e.summary || 'Untitled',
                 start: start.toISOString(),
                 end: end.toISOString(),
-                allDay: e.datetype === 'date'
+                allDay
             };
-            if (event.allDay) {
+            if (allDay) {
                 event.startDate = this.localDateKey(start);
                 event.endDate = this.localDateKey(end);
             }

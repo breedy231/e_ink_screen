@@ -109,9 +109,13 @@ def main(argv: list[str]) -> int:
     # Path("") is ".", so a blank value must never reach Path(): pruning
     # wherever the script happened to be started would delete files from the
     # wrong place. A blank argument or a blank BYOS_BACKUP_DIR counts as not
-    # given and falls through to the default. For an empty value that matches
-    # backup-byos-db.sh (${BYOS_BACKUP_DIR:-$HOME/byos-backups}); a
-    # whitespace-only value still differs there (see NIGHT_TODOS.md).
+    # given and falls through to the default. backup-byos-db.sh agrees: it
+    # trims the value and maps empty, blank, "." and "./" to
+    # $HOME/byos-backups. The difference is "." and "./": the pruner does not
+    # default them, it refuses them with exit 2, as it does "./." and any
+    # other spelling that resolves to ".". The shell script never passes the
+    # exact "." and "./" on, so that refusal is a second guard. A non-blank
+    # value is not trimmed here; the shell script trims it before calling.
     parsed = parse_args(argv)
     if parsed is None:
         print(f"[prune-backups] {USAGE}", file=sys.stderr)

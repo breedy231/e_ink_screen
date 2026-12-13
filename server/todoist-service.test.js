@@ -6,6 +6,7 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const TodoistService = require('./todoist-service');
 
@@ -75,7 +76,7 @@ async function runTests() {
     assert(capped.counts.total === 20, 'counts.total reports uncapped size');
 
     console.log('\nUnconfigured:');
-    const noToken = new TodoistService({ apiToken: null, cacheDir: fs.mkdtempSync('/tmp/todoist-test-') });
+    const noToken = new TodoistService({ apiToken: null, cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'todoist-test-')) });
     const fallback = await noToken.getTodoistData();
     assert(fallback.source === 'fixture', 'missing token falls through to fixture');
 

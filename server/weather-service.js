@@ -267,7 +267,7 @@ class WeatherService {
     /**
      * Format weather data for dashboard display
      */
-    formatWeatherForDashboard(weatherData) {
+    formatWeatherForDashboard(weatherData, now = new Date()) {
         if (!weatherData || !weatherData.current) {
             return {
                 current: {
@@ -303,7 +303,7 @@ class WeatherService {
         // screens that need a specific day (the night screen's "tomorrow").
         formatted.days = [];
         if (weatherData.daily && weatherData.daily.time) {
-            const today = localDateIso(new Date(), this.timezone);
+            const today = localDateIso(now, this.timezone);
             for (let i = 0; i < weatherData.daily.time.length; i++) {
                 const forecastWeatherInfo = this.getWeatherInfo(weatherData.daily.weather_code[i]);
                 const sunrise = weatherData.daily.sunrise && weatherData.daily.sunrise[i];
