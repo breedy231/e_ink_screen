@@ -45,6 +45,7 @@ for (const tool of ['bash', 'sqlite3', 'python3']) {
 // says whether the container is "up"; FAKE_DB is the file `docker cp` hands
 // back as the snapshot.
 const FAKE_DOCKER = `#!/bin/sh
+[ -z "$DOCKER_LOG" ] || echo "$*" >> "$DOCKER_LOG"
 case "$1" in
   inspect) [ "$FAKE_RUNNING" = 1 ] && echo true || { echo "Error: No such object" >&2; exit 1; } ;;
   exec) exit 0 ;;
@@ -57,6 +58,12 @@ esac
 // prune failure can be forced: exits with $FAKE_PRUNE_RC.
 const FAKE_PYTHON = `#!/bin/sh
 exit "$FAKE_PRUNE_RC"
+`;
+
+// Stands in for date so a run gets a fixed snapshot name: $FAKE_DATE for the
+// name format, the real date for anything else (the alert path uses +%s).
+const FAKE_DATE_SCRIPT = `#!/bin/sh
+if [ "$1" = "+%Y%m%d-%H%M%S" ]; then echo "$FAKE_DATE"; else exec /bin/date "$@"; fi
 `;
 
 const ALERT_STUB = `#!/bin/sh
@@ -94,6 +101,10 @@ function withSandbox(fn) {
             env: {}
         };
         sb.state = path.join(sb.dest, '.alert-state');
+        sb.dockerLog = path.join(root, 'docker.log');
+        sb.dockerCalls = () => (fs.existsSync(sb.dockerLog)
+            ? fs.readFileSync(sb.dockerLog, 'utf8').split('\n').filter(Boolean)
+            : []);
         sb.run = (opts = {}) => {
             // A fake python3 goes first on the PATH only for runs that force a prune result.
             let pathDirs = bin;
@@ -103,8 +114,16 @@ function withSandbox(fn) {
                 fs.writeFileSync(path.join(pyBin, 'python3'), FAKE_PYTHON, { mode: 0o755 });
                 pathDirs = `${pyBin}${path.delimiter}${bin}`;
             }
+            if (opts.fixedDate !== undefined) {
+                const dateBin = path.join(root, 'bin-date');
+                fs.mkdirSync(dateBin, { recursive: true });
+                fs.writeFileSync(path.join(dateBin, 'date'), FAKE_DATE_SCRIPT, { mode: 0o755 });
+                pathDirs = `${dateBin}${path.delimiter}${pathDirs}`;
+            }
             const env = {
                 ...process.env,
+                DOCKER_LOG: sb.dockerLog,
+                FAKE_DATE: opts.fixedDate || '',
                 PATH: `${pathDirs}${path.delimiter}${process.env.PATH}`,
                 FAKE_PRUNE_RC: String(opts.pruneRc === undefined ? 0 : opts.pruneRc),
                 BYOS_BACKUP_DIR: sb.dest,
@@ -325,6 +344,51 @@ withSandbox((sb) => {
     const r = sb.run({ pruneRc: 2 });
     check(r.status !== 2, 'a prune exit 2 is not reported as the integrity exit 2', `status ${r.status}`);
     check(!sb.files().some((n) => n.endsWith('.corrupt')), 'and nothing is marked corrupt');
+});
+
+console.log('\nthe repeated clock hour on DST fall-back: a snapshot with the same name is never overwritten');
+const FIXED = '20261101-010500';
+withSandbox((sb) => {
+    fs.mkdirSync(sb.dest, { recursive: true });
+    const existing = path.join(sb.dest, `byos-${FIXED}.sqlite`);
+    fs.writeFileSync(existing, 'the earlier snapshot');
+    const r = sb.run({ fixedDate: FIXED });
+    check(r.status === 0, 'same name already there: exit code 0 (a skip is a success)', `status ${r.status}: ${r.stderr}`);
+    check(fs.readFileSync(existing, 'utf8') === 'the earlier snapshot', 'the earlier snapshot is not overwritten');
+    check(!sb.dockerCalls().some((c) => c.startsWith('cp ')), 'no docker cp was made', sb.dockerCalls().join(' | '));
+    check(!sb.dockerCalls().some((c) => c.startsWith('exec ')), 'no docker exec was made', sb.dockerCalls().join(' | '));
+    check(sb.alerts().length === 0, 'no alert');
+    check(!fs.existsSync(sb.state), 'no latch file');
+    check(r.stderr.includes(`already exists (clock went back?) - skipping this run`) && r.stderr.includes(existing), 'says it is skipping, on stderr', r.stderr);
+    check(sb.files().join(',') === `byos-${FIXED}.sqlite`, 'nothing else was written', sb.files().join(', '));
+});
+withSandbox((sb) => {
+    const r = sb.run({ fixedDate: FIXED });
+    check(r.status === 0, 'no file with that name: exit code 0', `status ${r.status}: ${r.stderr}`);
+    check(sb.files().includes(`byos-${FIXED}.sqlite`), 'a normal backup is written under the fixed name', sb.files().join(', '));
+    check(sb.dockerCalls().some((c) => c.startsWith('cp ')), 'docker cp was called');
+    check(!r.stderr.includes('skipping this run'), 'no skip message');
+});
+withSandbox((sb) => {
+    fs.mkdirSync(sb.dest, { recursive: true });
+    const other = path.join(sb.dest, 'byos-20261101-010459.sqlite');
+    fs.writeFileSync(other, 'a different second');
+    const r = sb.run({ fixedDate: FIXED });
+    check(r.status === 0, 'existing file is a different second: exit code 0', `status ${r.status}: ${r.stderr}`);
+    check(fs.readFileSync(other, 'utf8') === 'a different second', 'the other snapshot is untouched');
+    check(sb.files().includes(`byos-${FIXED}.sqlite`), 'and a normal backup is written', sb.files().join(', '));
+});
+
+withSandbox((sb) => {
+    // exit 0 only ends the backup subshell, so the skip takes the normal success path.
+    sb.run(DOWN);
+    sb.run(DOWN);
+    check(fs.existsSync(sb.state), 'outage is latched before the skip');
+    fs.writeFileSync(path.join(sb.dest, `byos-${FIXED}.sqlite`), 'the earlier snapshot');
+    const r = sb.run({ fixedDate: FIXED });
+    check(r.status === 0 && r.stderr.includes('skipping this run'), 'skip with a latch present: exit 0', `status ${r.status}`);
+    check(!fs.existsSync(sb.state), 'the skip clears the latch, like any success');
+    check(sb.alerts().length === 1, 'and sends no new alert', `${sb.alerts().length} alerts`);
 });
 
 console.log(`\n${testsPassed} passed, ${testsFailed} failed`);

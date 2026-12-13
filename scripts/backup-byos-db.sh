@@ -64,6 +64,14 @@ run_backup() {
 
   TS="$(date +%Y%m%d-%H%M%S)"
   DEST="$DEST_DIR/byos-$TS.sqlite"
+  # When the clocks fall back the 01:xx hour happens twice, and a run on the
+  # same second as one from the first pass would get the same name; the final
+  # mv would silently replace that snapshot. The earlier one is at most an hour
+  # old, which is all the hourly job promises, so skip this run. A success.
+  if [ -e "$DEST" ]; then
+    echo "[backup-byos] $DEST already exists (clock went back?) - skipping this run" >&2
+    exit 0
+  fi
   TMP="$DEST.partial"
   SNAPSHOT_IN_CONTAINER="/tmp/byos-backup-$TS.sqlite"
 
