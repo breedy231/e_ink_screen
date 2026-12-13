@@ -454,6 +454,36 @@ async function main() {
         assertEquals(names(out.today).join('|'), 'late', 'Fri Dec 25 11:30 pm CST is still today');
     }
 
+    console.log('\nTest 21: an event with no end does not throw (RFC 5545: all-day lasts one day, timed has no length)');
+    {
+        const service = makeService();
+        const allDay = (summary, y, m, d, extra = {}) => ({ type: 'VEVENT', summary, start: new Date(y, m - 1, d), datetype: 'date', ...extra });
+        const [xmas] = service.mapEvents([allDay('Xmas', 2026, 12, 25)]);
+        assertEquals(xmas.startDate + '..' + xmas.endDate, '2026-12-25..2026-12-26', 'all-day without end covers exactly one day');
+        const fmt = (day) => service.formatForDashboard({ events: [xmas], _source: 'api', _timestamp: 1 }, new Date(`2026-12-${day}T18:00:00Z`));
+        assertEquals(names(fmt(25).today).join('|'), 'Xmas', 'shows on Dec 25');
+        assertEquals(names(fmt(26).today).join('|'), '', 'does not show on Dec 26');
+        assertEquals(service.mapEvents([allDay('Spring', 2026, 3, 8)])[0].endDate, '2026-03-09', 'spring-forward day ends the next date');
+        assertEquals(service.mapEvents([allDay('Fall', 2026, 11, 1)])[0].endDate, '2026-11-02', 'fall-back day ends the next date');
+        assertEquals(service.mapEvents([allDay('NYE', 2026, 12, 31)])[0].endDate, '2027-01-01', 'month and year roll over');
+        const start = new Date('2026-12-24T19:00:00-06:00');
+        const [timedNoEnd] = service.mapEvents([{ type: 'VEVENT', summary: 'Eve', start, datetype: 'date-time' }]);
+        assertEquals(timedNoEnd.end, start.toISOString(), 'timed without end: end equals start');
+        check(!('endDate' in timedNoEnd), 'timed event still gets no date keys');
+        const [nul] = service.mapEvents([allDay('null end', 2026, 12, 25, { end: null })]);
+        const [bad] = service.mapEvents([allDay('invalid end', 2026, 12, 25, { end: new Date('nope') })]);
+        assertEquals(nul.endDate, '2026-12-26', 'end: null is handled like missing');
+        assertEquals(bad.endDate, '2026-12-26', 'an Invalid Date end is handled like missing');
+        const mixed = service.mapEvents([
+            allDay('before', 2026, 12, 24, { end: new Date(2026, 11, 25) }),
+            allDay('no end', 2026, 12, 25),
+            { type: 'VEVENT', summary: 'after', start: new Date('2026-12-26T18:00:00Z'), end: new Date('2026-12-26T19:00:00Z'), datetype: 'date-time' }
+        ]);
+        assertEquals(mixed.map((e) => e.summary).join('|'), 'before|no end|after', 'one bad event does not drop the others');
+        const [withEnd] = service.mapEvents([allDay('Trip', 2026, 12, 26, { end: new Date(2026, 11, 28) })]);
+        assertEquals(withEnd.endDate, '2026-12-28', 'an event with an end is unchanged');
+    }
+
 }
 
 main().then(() => {
