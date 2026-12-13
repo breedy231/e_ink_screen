@@ -254,6 +254,63 @@ async function runTests() {
     assert(placements.none.texts.length === 0, 'no strip on landscape (non-pre-rotated) screens');
     console.log();
 
+    // Test 8: the image download has its own timeout, separate from requestTimeout
+    console.log('Test 8: downloadImage uses imageTimeout, not requestTimeout');
+    {
+        const http = require('http');
+        const PNG_BYTES = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest of a fake png')]);
+        const timers = new Set();
+        const server = http.createServer((req, res) => {
+            const url = new URL(req.url, 'http://127.0.0.1');
+            const wait = Number(url.searchParams.get('wait') || 0);
+            const respond = () => {
+                if (url.pathname === '/500') { res.statusCode = 500; res.end('boom'); return; }
+                res.statusCode = 200;
+                res.end(url.pathname === '/bmp' ? Buffer.from('BM not a png at all') : PNG_BYTES);
+            };
+            const timer = setTimeout(() => { timers.delete(timer); respond(); }, wait);
+            timers.add(timer);
+            res.on('close', () => { clearTimeout(timer); timers.delete(timer); });
+        });
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const base = `http://127.0.0.1:${server.address().port}`;
+        const make = (name, extra = {}) => new TrmnlService({
+            baseUrl: base, deviceMac: 'AA:BB:CC:DD:EE:FF', apiKey: 'test-key', cacheDir: freshCacheDir(name), ...extra
+        });
+        try {
+            const defaults = make('defaults');
+            assert(defaults.imageTimeout === 15000, 'imageTimeout defaults to 15000');
+            assert(defaults.requestTimeout === 15000, 'requestTimeout is still 15000');
+            assert(make('custom', { imageTimeout: 2500, requestTimeout: 100 }).imageTimeout === 2500, 'imageTimeout option is honoured');
+
+            const slowOk = make('image-ok', { requestTimeout: 100 });
+            let saved = null;
+            let error = null;
+            try { saved = await slowOk.downloadImage('/png?wait=300'); } catch (e) { error = e; }
+            assert(error === null, `a 300ms image download succeeds with requestTimeout 100 (${error && error.message})`);
+            assert(saved !== null && fs.existsSync(saved), 'and the screen is written');
+
+            const tight = make('image-tight', { imageTimeout: 100 });
+            error = null;
+            try { await tight.downloadImage('/png?wait=400'); } catch (e) { error = e; }
+            assert(error !== null, 'a 400ms image download rejects with imageTimeout 100');
+            assert(error !== null && error.message.includes('100ms'), `the message names the image timeout (${error && error.message})`);
+            assert(!fs.existsSync(tight.getScreenPath()), 'nothing is written on a timeout');
+
+            error = null;
+            try { await make('image-500').downloadImage('/500'); } catch (e) { error = e; }
+            assert(error !== null && error.message.includes('HTTP 500'), `HTTP 500 is still rejected (${error && error.message})`);
+            error = null;
+            try { await make('image-bmp').downloadImage('/bmp'); } catch (e) { error = e; }
+            assert(error !== null && error.message.includes('not PNG'), `non-PNG bytes are still rejected (${error && error.message})`);
+        } finally {
+            for (const timer of timers) clearTimeout(timer);
+            server.closeAllConnections();
+            await new Promise((resolve) => server.close(resolve));
+        }
+    }
+    console.log();
+
     // Summary
     console.log('═══════════════════════════════════════════\n');
     console.log(`Tests passed: ${testsPassed}`);
