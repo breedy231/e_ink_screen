@@ -8,6 +8,7 @@
 const PokemonService = require('./pokemon-service');
 const PokemonSelector = require('./pokemon-selector');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 // Test utilities
@@ -189,6 +190,34 @@ async function runTests() {
     assert(typeof stats.shown === 'number', 'Stats has shown count');
     assert(typeof stats.total === 'number', 'Stats has total count');
     assert(typeof stats.percentComplete === 'number', 'Stats has percent complete');
+    console.log();
+
+    // Test 13: reading history must not create the folder (spec 20)
+    console.log('Test 13: PokemonSelector history read does not create the folder; save does');
+    {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pokemon-history-test-'));
+        const sub = path.join(root, 'sub');
+        const file = path.join(sub, 'history.json');
+        const defaults = JSON.stringify({ shown: [], lastDate: null, lastPokemonId: null });
+        const reader = new PokemonSelector({ historyFile: file });
+        assertEquals(JSON.stringify(reader._loadHistory()), defaults, 'missing folder: returns the default history');
+        assert(!fs.existsSync(sub), 'missing folder: a read does not create it');
+
+        const saved = { shown: [1, 4, 7], lastDate: '2026-12-13', lastPokemonId: 7 };
+        reader._saveHistory(saved);
+        assert(fs.existsSync(sub), 'save creates the folder');
+        assertEquals(JSON.stringify(reader._loadHistory()), JSON.stringify(saved), 'save then load round-trips');
+
+        fs.writeFileSync(file, 'not json');
+        const warn = console.warn;
+        let warned = 0;
+        console.warn = () => { warned++; };
+        let corrupt;
+        try { corrupt = reader._loadHistory(); } finally { console.warn = warn; }
+        assertEquals(JSON.stringify(corrupt), defaults, 'corrupt file: returns the default history');
+        assertEquals(warned, 1, 'corrupt file: warns once, does not throw');
+        fs.rmSync(root, { recursive: true, force: true });
+    }
     console.log();
 
     // Summary

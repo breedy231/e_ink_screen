@@ -134,10 +134,7 @@ class PokemonSelector {
      */
     _loadHistory() {
         try {
-            const dir = path.dirname(this.historyFile);
-            if (!fs.existsSync(dir)) {
-                fs.mkdirSync(dir, { recursive: true });
-            }
+            // A read never creates the folder; _saveHistory does, on first write.
             if (fs.existsSync(this.historyFile)) {
                 return JSON.parse(fs.readFileSync(this.historyFile, 'utf8'));
             }
