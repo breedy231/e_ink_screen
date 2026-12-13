@@ -6,6 +6,8 @@
  */
 
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const FitnessService = require('./fitness-service');
 
 let testsPassed = 0;
@@ -58,7 +60,7 @@ async function runTests() {
     assert(allRecovered.nutrition.calories.current === 0, 'missing nutrition defaults to zeros');
 
     console.log('\nUnconfigured:');
-    const noKey = new FitnessService({ apiKey: null, cacheDir: fs.mkdtempSync('/tmp/fitness-test-') });
+    const noKey = new FitnessService({ apiKey: null, cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'fitness-test-')) });
     const fallback = await noKey.getFitnessData();
     assert(fallback.source === 'fixture', 'missing key falls through to fixture');
 

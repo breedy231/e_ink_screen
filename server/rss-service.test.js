@@ -6,6 +6,8 @@
  */
 
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const RssService = require('./rss-service');
 
 let testsPassed = 0;
@@ -65,7 +67,7 @@ async function runTests() {
     const noUrl = new RssService({
         digestUrl: 'http://127.0.0.1:1/last_digest.json',
         requestTimeout: 500,
-        cacheDir: fs.mkdtempSync('/tmp/rss-test-')
+        cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'rss-test-'))
     });
     const fallback = await noUrl.getRssData();
     assert(fallback.source === 'fixture', 'unreachable URL with no cache falls through to fixture');

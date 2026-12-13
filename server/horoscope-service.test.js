@@ -9,6 +9,7 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const http = require('http');
 const path = require('path');
 const HoroscopeService = require('./horoscope-service');
@@ -30,7 +31,7 @@ function assert(condition, message) {
 const FIXTURE = fs.readFileSync(path.join(__dirname, 'fixtures', 'horoscope', 'feed.xml'), 'utf8');
 const SEP27_NOON_CT = new Date('2026-09-27T17:00:00Z');
 const SEP28_NOON_CT = new Date('2026-09-28T17:00:00Z');
-const tmpCache = () => fs.mkdtempSync('/tmp/horoscope-test-');
+const tmpCache = () => fs.mkdtempSync(path.join(os.tmpdir(), 'horoscope-test-'));
 
 /** Serve `body` (or a redirect) on 127.0.0.1; resolves { url, hits, close }. */
 function serveFeed(body, { redirect = false } = {}) {
