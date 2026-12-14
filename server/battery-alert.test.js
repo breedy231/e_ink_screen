@@ -233,6 +233,20 @@ function runTests() {
         assertEquals(s.sendFailed(second.sendId), true, 'its own failure still re-arms');
     }
 
+    console.log('\nTest 14: A missing charging parameter counts as not charging');
+    {
+        // The Kindle leaves charging off when lipc prints anything but 0 or 1;
+        // the server then sees null (URLSearchParams.get) or undefined.
+        const fromNull = new BatteryAlertState();
+        assertEquals(fromNull.evaluate(12, null).notify, true, 'null charging still alerts when low');
+        const fromUndefined = new BatteryAlertState();
+        assertEquals(fromUndefined.evaluate(12, undefined).notify, true, 'undefined charging still alerts when low');
+        const high = new BatteryAlertState();
+        assertEquals(high.evaluate(90, null).notify, false, 'missing charging at a high level stays quiet');
+        const unknown = new BatteryAlertState();
+        assertEquals(unknown.evaluate(12, 'unknown').notify, true, 'only "1" suppresses: "unknown" does not');
+    }
+
     console.log('\n═══════════════════════════════════════════');
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     return testsFailed === 0;

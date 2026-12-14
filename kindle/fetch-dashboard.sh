@@ -334,9 +334,15 @@ download_dashboard() {
     if type lipc-get-prop >/dev/null 2>&1; then
         charging_status=$(lipc-get-prop com.lab126.powerd isCharging 2>/dev/null || echo "unknown")
     fi
-    case "${dashboard_url}" in
-        *"?"*) dashboard_url="${dashboard_url}&charging=${charging_status}" ;;
-        *)     dashboard_url="${dashboard_url}?charging=${charging_status}" ;;
+    # Send only a clean 0 or 1; anything else (empty, "unknown", lipc error
+    # text) is left off so the server sees "no reading", same as the loop.
+    case "${charging_status}" in
+        0|1)
+            case "${dashboard_url}" in
+                *"?"*) dashboard_url="${dashboard_url}&charging=${charging_status}" ;;
+                *)     dashboard_url="${dashboard_url}?charging=${charging_status}" ;;
+            esac
+            ;;
     esac
     log_debug "Charging status: ${charging_status}"
 
