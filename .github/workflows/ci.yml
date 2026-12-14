@@ -39,7 +39,7 @@ jobs:
 
       # Pillow tests for the e-ink image scripts (server/test_*.py). Sizes and
       # modes only, so they behave the same on Linux as on the Mac.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
