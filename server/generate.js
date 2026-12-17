@@ -36,7 +36,18 @@ function getAvailableLayouts() {
     }
 }
 
+// Layout names are file basenames in layouts/. Anything else (path
+// separators, dots, empty) could resolve outside that folder.
+const LAYOUT_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+function isValidLayoutName(layoutName) {
+    return typeof layoutName === 'string' && LAYOUT_NAME_PATTERN.test(layoutName);
+}
+
 function loadLayout(layoutName) {
+    if (!isValidLayoutName(layoutName)) {
+        throw new Error(`Invalid layout name: ${JSON.stringify(layoutName)}`);
+    }
     const layoutPath = path.join(LAYOUTS_DIR, `${layoutName}.json`);
     if (!fs.existsSync(layoutPath)) {
         throw new Error(`Layout file not found: ${layoutPath}`);
@@ -242,5 +253,6 @@ module.exports = {
     optimizeForEink,
     createServices,
     getAvailableLayouts,
-    loadLayout
+    loadLayout,
+    isValidLayoutName
 };
