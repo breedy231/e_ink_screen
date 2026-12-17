@@ -119,7 +119,15 @@ class FitnessService {
 
     parseData(raw) {
         const n = (raw && raw.nutrition) || {};
-        const muscles = ((raw && raw.recovery && raw.recovery.muscles) || [])
+        const rawMuscles = raw && raw.recovery && Array.isArray(raw.recovery.muscles)
+            ? raw.recovery.muscles.filter(m => m && typeof m === 'object')
+            : [];
+        // An entry with no usable recoveryPct is dropped from the list, but it
+        // still means "recovery unknown", so it blocks fullyRecovered (the old
+        // NaN did the same by failing `>= 100`).
+        const hasUnknown = rawMuscles.some(m => !Number.isFinite(m.recoveryPct));
+        const muscles = rawMuscles
+            .filter(m => Number.isFinite(m.recoveryPct))
             .map(m => ({ muscle: m.name, pct: Math.round(m.recoveryPct) }))
             .sort((a, b) => a.pct - b.pct);
         const snap = raw && raw.latestSnapshot;
@@ -138,30 +146,45 @@ class FitnessService {
             },
             // Least-recovered first — that's the "don't train this" signal.
             recovery: muscles,
-            fullyRecovered: muscles.length > 0 && muscles.every(m => m.pct >= 100)
+            fullyRecovered: !hasUnknown && muscles.length > 0 && muscles.every(m => m.pct >= 100)
         };
+    }
+
+    /** parseData that returns null instead of throwing on a malformed payload. */
+    tryParse(raw, label) {
+        try {
+            return this.parseData(raw);
+        } catch (error) {
+            console.warn(`FitLocal ${label} payload unusable: ${error.message}`);
+            return null;
+        }
     }
 
     async getFitnessData() {
         let raw;
+        let parsed;
         if (!this.useFixtures && this.isCacheValid()) {
             raw = this.loadCachedData();
-            if (raw) return { ...this.parseData(raw), source: 'cache', _timestamp: Date.now() };
+            parsed = raw && this.tryParse(raw, 'cache');
+            if (parsed) return { ...parsed, source: 'cache', _timestamp: Date.now() };
         }
 
         if (!this.useFixtures) {
             try {
                 raw = await this.fetchAll();
                 if (raw) {
+                    // Parse first: a payload that fails to parse must never reach the cache.
+                    parsed = this.parseData(raw);
                     this.saveCachedData(raw);
-                    return { ...this.parseData(raw), source: 'api', _timestamp: Date.now() };
+                    return { ...parsed, source: 'api', _timestamp: Date.now() };
                 }
             } catch (error) {
                 console.warn(`FitLocal API failed: ${error.message}`);
             }
 
             raw = this.loadCachedData();
-            if (raw) return { ...this.parseData(raw), source: 'expired-cache', _timestamp: Date.now() };
+            parsed = raw && this.tryParse(raw, 'expired-cache');
+            if (parsed) return { ...parsed, source: 'expired-cache', _timestamp: Date.now() };
         }
 
         return { ...this.parseData(this.loadFixture()), source: 'fixture', _timestamp: Date.now() };
