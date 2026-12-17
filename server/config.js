@@ -25,6 +25,19 @@ function resolvePythonBin() {
     return 'python3';
 }
 
+/**
+ * Read an integer setting where 0 is a real value (an hour, a percentage).
+ * `parseInt(x, 10) || fallback` would turn 0 into the fallback, so this
+ * returns the number only when `raw` is a whole number inside [min, max]
+ * and `fallback` for anything else (unset, empty, 'abc', '9abc', '7.5', out of range).
+ */
+function intInRange(raw, fallback, min, max) {
+    const text = String(raw ?? '').trim();
+    if (!/^-?\d+$/.test(text)) return fallback;
+    const n = parseInt(text, 10);
+    return n >= min && n <= max ? n : fallback;
+}
+
 module.exports = {
     // HTTP server
     PORT: parseInt(process.env.PORT, 10) || 3000,
@@ -43,14 +56,19 @@ module.exports = {
     // ACTIVE_HOURS_START/END or this will false-alarm at the edges of the day.
     STALE_THRESHOLD_MS: parseInt(process.env.STALE_THRESHOLD_MS, 10) || 45 * 60 * 1000,
     STALE_CHECK_INTERVAL_MS: parseInt(process.env.STALE_CHECK_INTERVAL_MS, 10) || 5 * 60 * 1000,
-    ACTIVE_HOURS_START: parseInt(process.env.ACTIVE_HOURS_START, 10) || 7,
+    // ACTIVE_HOURS_START accepts 0-23 (0 = midnight); out-of-range or non-numeric
+    // values fall back to 7 instead of being used as-is.
+    ACTIVE_HOURS_START: intInRange(process.env.ACTIVE_HOURS_START, 7, 0, 23),
     ACTIVE_HOURS_END: parseInt(process.env.ACTIVE_HOURS_END, 10) || 22,
 
     // Bedtime low-battery alert — fires once per evening if battery is below
     // safeLevel (default 40%) during the bedtime window (default one hour before
     // active hours end, e.g. 21:00-22:00). The window end is ACTIVE_HOURS_END.
-    BEDTIME_SAFE_LEVEL: parseInt(process.env.BEDTIME_SAFE_LEVEL, 10) || 40,
-    BEDTIME_WINDOW_START: parseInt(process.env.BEDTIME_WINDOW_START, 10) || 21,
+    // BEDTIME_SAFE_LEVEL accepts 0-100 and BEDTIME_WINDOW_START 0-23. At 0 the
+    // alert only fires when the battery reads exactly 0% (bedtime-alert.js
+    // compares `level > safeLevel`), so it is effectively off.
+    BEDTIME_SAFE_LEVEL: intInRange(process.env.BEDTIME_SAFE_LEVEL, 40, 0, 100),
+    BEDTIME_WINDOW_START: intInRange(process.env.BEDTIME_WINDOW_START, 21, 0, 23),
 
     // Which devices raise alerts. Comma-separated ids from DEVICE_PROFILES in
     // device-alerts.js ('v0', 'kitchen'). This is DEPLOYMENT state, not
