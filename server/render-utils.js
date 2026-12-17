@@ -68,18 +68,24 @@ function wrapText(ctx, text, maxWidth) {
     return lines;
 }
 
+function placeholderQuote() {
+    return { text: 'Add quotes to server/quotes.json', author: '', source: '' };
+}
+
 /**
  * Daily rotating quote from quotes.json — stable within a day,
  * changes at midnight (day-of-year index).
  */
-function getDailyQuote(now = new Date()) {
-    const quotesPath = path.join(__dirname, 'quotes.json');
+function getDailyQuote(now = new Date(), quotesPath = path.join(__dirname, 'quotes.json')) {
     let quotes;
     try {
         quotes = JSON.parse(fs.readFileSync(quotesPath, 'utf8'));
     } catch (error) {
-        return { text: 'Add quotes to server/quotes.json', author: '', source: '' };
+        return placeholderQuote();
     }
+    // Parsed but unusable (empty, or not a list): same placeholder, so the
+    // Quote component never reads `.text` of undefined.
+    if (!Array.isArray(quotes) || quotes.length === 0) return placeholderQuote();
     const start = new Date(now.getFullYear(), 0, 0);
     const dayOfYear = Math.floor((now - start) / (1000 * 60 * 60 * 24));
     return quotes[dayOfYear % quotes.length];

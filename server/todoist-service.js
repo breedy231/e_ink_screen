@@ -110,8 +110,8 @@ class TodoistService {
             this.httpGetJson('/projects?limit=200')
         ]);
         return {
-            tasks: (tasksResp && tasksResp.results) || [],
-            projects: (projectsResp && projectsResp.results) || []
+            tasks: tasksResp && Array.isArray(tasksResp.results) ? tasksResp.results : [],
+            projects: projectsResp && Array.isArray(projectsResp.results) ? projectsResp.results : []
         };
     }
 
@@ -121,8 +121,10 @@ class TodoistService {
      * the clock time directly off the string — no Date/timezone round trip.
      */
     formatDueTime(dueDate) {
-        if (!dueDate || !dueDate.includes('T')) return null;
-        const [h, m] = dueDate.slice(11, 16).split(':').map(Number);
+        if (typeof dueDate !== 'string' || !dueDate.includes('T')) return null;
+        const timePart = dueDate.slice(11, 16);
+        if (!/^\d{2}:\d{2}/.test(timePart)) return null;
+        const [h, m] = timePart.split(':').map(Number);
         const suffix = h >= 12 ? 'PM' : 'AM';
         const hour12 = h % 12 === 0 ? 12 : h % 12;
         return `${hour12}:${String(m).padStart(2, '0')} ${suffix}`;
@@ -150,9 +152,12 @@ class TodoistService {
         const today = todayIso || localDateIso(now || new Date(), config.TIMEZONE);
         const workHours = this.isWorkHours(now);
         const projectNames = {};
-        for (const p of (raw && raw.projects) || []) projectNames[p.id] = p.name;
+        for (const p of (raw && raw.projects) || []) {
+            if (p && typeof p === 'object' && p.id != null) projectNames[p.id] = p.name;
+        }
 
         const tasks = ((raw && raw.tasks) || [])
+            .filter(t => t && typeof t === 'object')
             .map(t => {
                 const dueDate = t.due && t.due.date ? t.due.date.slice(0, 10) : null;
                 return {
@@ -181,26 +186,41 @@ class TodoistService {
         };
     }
 
+    /** parseTasks that returns null instead of throwing on a malformed payload. */
+    tryParse(raw, label) {
+        try {
+            return this.parseTasks(raw);
+        } catch (error) {
+            console.warn(`Todoist ${label} payload unusable: ${error.message}`);
+            return null;
+        }
+    }
+
     async getTodoistData() {
         let raw;
+        let parsed;
         if (!this.useFixtures && this.isCacheValid()) {
             raw = this.loadCachedData();
-            if (raw) return { ...this.parseTasks(raw), source: 'cache', _timestamp: Date.now() };
+            parsed = raw && this.tryParse(raw, 'cache');
+            if (parsed) return { ...parsed, source: 'cache', _timestamp: Date.now() };
         }
 
         if (!this.useFixtures) {
             try {
                 raw = await this.fetchTasksAndProjects();
                 if (raw) {
+                    // Parse first: a payload that fails to parse must never reach the cache.
+                    parsed = this.parseTasks(raw);
                     this.saveCachedData(raw);
-                    return { ...this.parseTasks(raw), source: 'api', _timestamp: Date.now() };
+                    return { ...parsed, source: 'api', _timestamp: Date.now() };
                 }
             } catch (error) {
                 console.warn(`Todoist API failed: ${error.message}`);
             }
 
             raw = this.loadCachedData();
-            if (raw) return { ...this.parseTasks(raw), source: 'expired-cache', _timestamp: Date.now() };
+            parsed = raw && this.tryParse(raw, 'expired-cache');
+            if (parsed) return { ...parsed, source: 'expired-cache', _timestamp: Date.now() };
         }
 
         const fixture = this.loadFixture();

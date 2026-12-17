@@ -94,12 +94,14 @@ class RssService {
     }
 
     parseDigest(raw) {
-        const themes = ((raw && raw.themes) || [])
+        const objects = (list) => (Array.isArray(list) ? list : []).filter(x => x && typeof x === 'object');
+        // Junk entries are dropped before the caps so they don't use up slots.
+        const themes = objects(raw && raw.themes)
             .slice(0, MAX_THEMES)
             .map(t => ({
                 title: t.title,
                 summary: t.summary,
-                items: (t.items || []).slice(0, MAX_ITEMS_PER_THEME).map(i => ({
+                items: objects(t.items).slice(0, MAX_ITEMS_PER_THEME).map(i => ({
                     feed: i.feed,
                     title: i.title
                 }))
@@ -109,31 +111,46 @@ class RssService {
             generated: (raw && raw.generated) || null,
             lead: (raw && raw.lead) || null,
             themes,
-            watchCount: ((raw && raw.videos) || []).length,
-            alsoCount: ((raw && raw.also) || []).length
+            watchCount: Array.isArray(raw && raw.videos) ? raw.videos.length : 0,
+            alsoCount: Array.isArray(raw && raw.also) ? raw.also.length : 0
         };
+    }
+
+    /** parseDigest that returns null instead of throwing on a malformed payload. */
+    tryParse(raw, label) {
+        try {
+            return this.parseDigest(raw);
+        } catch (error) {
+            console.warn(`RSS ${label} payload unusable: ${error.message}`);
+            return null;
+        }
     }
 
     async getRssData() {
         let raw;
+        let parsed;
         if (!this.useFixtures && this.isCacheValid()) {
             raw = this.loadCachedData();
-            if (raw) return { ...this.parseDigest(raw), source: 'cache', _timestamp: Date.now() };
+            parsed = raw && this.tryParse(raw, 'cache');
+            if (parsed) return { ...parsed, source: 'cache', _timestamp: Date.now() };
         }
 
         if (!this.useFixtures) {
             try {
                 raw = await this.fetchDigest();
                 if (raw) {
+                    // Parse first: a payload that fails to parse must never reach the cache.
+                    parsed = this.parseDigest(raw);
                     this.saveCachedData(raw);
-                    return { ...this.parseDigest(raw), source: 'api', _timestamp: Date.now() };
+                    return { ...parsed, source: 'api', _timestamp: Date.now() };
                 }
             } catch (error) {
                 console.warn(`RSS digest fetch failed: ${error.message}`);
             }
 
             raw = this.loadCachedData();
-            if (raw) return { ...this.parseDigest(raw), source: 'expired-cache', _timestamp: Date.now() };
+            parsed = raw && this.tryParse(raw, 'expired-cache');
+            if (parsed) return { ...parsed, source: 'expired-cache', _timestamp: Date.now() };
         }
 
         return { ...this.parseDigest(this.loadFixture()), source: 'fixture', _timestamp: Date.now() };

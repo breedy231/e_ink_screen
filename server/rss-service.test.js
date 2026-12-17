@@ -72,6 +72,113 @@ async function runTests() {
     const fallback = await noUrl.getRssData();
     assert(fallback.source === 'fixture', 'unreachable URL with no cache falls through to fixture');
 
+    console.log('\nparseDigest tolerates odd shapes:');
+    const strThemes = service.parseDigest({ themes: 'x', videos: 'abc' });
+    assert(Array.isArray(strThemes.themes) && strThemes.themes.length === 0, 'themes as string -> []');
+    assert(strThemes.watchCount === 0, 'videos as string -> watchCount 0');
+    const objThemes = service.parseDigest({ themes: { a: 1 }, also: { length: 9 } });
+    assert(objThemes.themes.length === 0 && objThemes.alsoCount === 0, 'themes/also as object -> empty / 0');
+    const oddThemes = service.parseDigest({
+        themes: [
+            null,
+            'str',
+            { title: 'A', summary: 's', items: 5 },
+            { title: 'B', summary: 's', items: 'abc' },
+            { title: 'C', summary: 's', items: [null, 'x', { feed: 'f', title: 'i' }] }
+        ]
+    });
+    assert(oddThemes.themes.map(t => t.title).join(',') === 'A,B,C', 'null / non-object themes skipped');
+    assert(oddThemes.themes[0].items.length === 0 && oddThemes.themes[1].items.length === 0, 'items not an array -> []');
+    assert(oddThemes.themes[2].items.length === 1 && oddThemes.themes[2].items[0].title === 'i', 'null / non-object items skipped');
+    const junkFirst = service.parseDigest({
+        themes: [null, null, null, null, { title: 'T1' }, { title: 'T2' }]
+    });
+    assert(junkFirst.themes.length === 2, 'junk themes do not use up the cap of 4');
+    const nullDigest = service.parseDigest(null);
+    assert(nullDigest.themes.length === 0 && nullDigest.watchCount === 0 && nullDigest.alsoCount === 0, 'null digest -> empty shape');
+
+    console.log('\nBad payloads must not poison the cache:');
+    // After the parser hardening no JSON shape makes parseDigest throw, so the
+    // chain tests force a throw with a marker payload ({ __bad: true }).
+    const GOOD = { generated: '2026-09-10T08:00:00', lead: 'good-lead', themes: [{ title: 'T', summary: 's', items: [] }] };
+    const BAD = { __bad: true };
+    const isGood = (r) => r.lead === 'good-lead';
+    const makeSvc = () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rss-test-'));
+        const svc = new RssService({ digestUrl: 'http://127.0.0.1:1/x', cacheDir: dir });
+        const realParse = svc.parseDigest.bind(svc);
+        svc.parseDigest = (raw) => {
+            if (raw && raw.__bad) throw new Error('unparseable payload');
+            return realParse(raw);
+        };
+        return { svc, dir, file: path.join(dir, 'rss_cache.json') };
+    };
+    const old = new Date(Date.now() - 24 * 3600 * 1000);
+    const origWarn = console.warn;
+    console.warn = () => {};
+    try {
+        // 1. Bad API payload, no cache
+        let t = makeSvc();
+        t.svc.fetchDigest = async () => BAD;
+        let r = await t.svc.getRssData();
+        assert(r.source === 'fixture', 'bad API payload, no cache -> fixture');
+        assert(!fs.existsSync(t.file), 'bad payload not written to cache');
+
+        // 2. Bad API payload, good older cache
+        t = makeSvc();
+        fs.writeFileSync(t.file, JSON.stringify(GOOD));
+        fs.utimesSync(t.file, old, old);
+        t.svc.fetchDigest = async () => BAD;
+        r = await t.svc.getRssData();
+        assert(r.source === 'expired-cache' && isGood(r), 'bad API payload -> expired cache with good data');
+        assert(JSON.stringify(JSON.parse(fs.readFileSync(t.file, 'utf8'))) === JSON.stringify(GOOD), 'good cache left intact');
+
+        // 3. Fresh bad cache, API rejects
+        t = makeSvc();
+        fs.writeFileSync(t.file, JSON.stringify(BAD));
+        t.svc.fetchDigest = async () => { throw new Error('down'); };
+        r = await t.svc.getRssData();
+        assert(r.source === 'fixture', 'fresh bad cache + API down -> fixture, no throw');
+
+        // 4. Expired bad cache, API rejects
+        t = makeSvc();
+        fs.writeFileSync(t.file, JSON.stringify(BAD));
+        fs.utimesSync(t.file, old, old);
+        t.svc.fetchDigest = async () => { throw new Error('down'); };
+        r = await t.svc.getRssData();
+        assert(r.source === 'fixture', 'expired bad cache + API down -> fixture, no throw');
+
+        // 5. Fresh bad cache, API good: bad cache skipped, cache repaired
+        t = makeSvc();
+        fs.writeFileSync(t.file, JSON.stringify(BAD));
+        t.svc.fetchDigest = async () => GOOD;
+        r = await t.svc.getRssData();
+        assert(r.source === 'api' && isGood(r), 'fresh bad cache is skipped, API result used');
+        assert(JSON.stringify(JSON.parse(fs.readFileSync(t.file, 'utf8'))) === JSON.stringify(GOOD), 'good API payload replaces bad cache');
+
+        // 6. Hand-written cache that is not JSON at all, API rejects
+        t = makeSvc();
+        fs.writeFileSync(t.file, '{"themes": [');
+        t.svc.fetchDigest = async () => { throw new Error('down'); };
+        r = await t.svc.getRssData();
+        assert(r.source === 'fixture', 'truncated cache file + API down -> fixture, no throw');
+
+        // 7. Valid flows unchanged
+        t = makeSvc();
+        t.svc.fetchDigest = async () => GOOD;
+        r = await t.svc.getRssData();
+        assert(r.source === 'api' && isGood(r), 'good API payload -> source api');
+        assert(fs.existsSync(t.file), 'good API payload cached');
+        t.svc.fetchDigest = async () => { throw new Error('should not be called'); };
+        r = await t.svc.getRssData();
+        assert(r.source === 'cache' && isGood(r), 'fresh good cache -> source cache');
+        fs.utimesSync(t.file, old, old);
+        r = await t.svc.getRssData();
+        assert(r.source === 'expired-cache' && isGood(r), 'expired good cache + API down -> expired-cache');
+    } finally {
+        console.warn = origWarn;
+    }
+
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     if (testsFailed > 0) process.exit(1);
 }

@@ -1,0 +1,143 @@
+#!/usr/bin/env node
+
+/**
+ * Tests for the shared drawing helpers in render-utils.js
+ * Run with: node server/render-utils.test.js
+ *
+ * Every Date is built with the local-time constructor, so these pass in
+ * both America/Chicago and UTC. The "same day" quote check deliberately
+ * avoids 00:00-00:59: getDailyQuote flips at 01:00 in Chicago summer (known,
+ * logged in NIGHT_TODOS.md, out of scope for spec 27).
+ */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const {
+    roundTimeToNearest,
+    getWeatherSymbol,
+    truncateText,
+    wrapText,
+    getDailyQuote,
+    batteryIcon
+} = require('./render-utils');
+
+let testsPassed = 0;
+let testsFailed = 0;
+
+function check(condition, message) {
+    if (condition) {
+        console.log(`  ✓ ${message}`);
+        testsPassed++;
+    } else {
+        console.error(`  ✗ ${message}`);
+        testsFailed++;
+    }
+}
+
+function assertEquals(actual, expected, message) {
+    const a = JSON.stringify(actual);
+    const e = JSON.stringify(expected);
+    if (a === e) {
+        console.log(`  ✓ ${message}`);
+        testsPassed++;
+    } else {
+        console.error(`  ✗ ${message} (expected: ${e}, got: ${a})`);
+        testsFailed++;
+    }
+}
+
+// Fake canvas context: every character is 10px wide.
+const ctx = { measureText: (text) => ({ width: text.length * 10 }) };
+
+const hm = (d) => `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+
+console.log('\nTest 1: roundTimeToNearest floors to the current interval');
+assertEquals(hm(roundTimeToNearest(new Date(2026, 0, 15, 3, 40), 15)), '3:30', '3:40 -> 3:30');
+assertEquals(hm(roundTimeToNearest(new Date(2026, 0, 15, 3, 28), 15)), '3:15', '3:28 -> 3:15');
+assertEquals(hm(roundTimeToNearest(new Date(2026, 0, 15, 3, 40))), '3:30', 'default interval is 15');
+assertEquals(hm(roundTimeToNearest(new Date(2026, 0, 15, 3, 30, 59, 999))), '3:30', 'seconds and ms are dropped');
+
+console.log('\nTest 2: getWeatherSymbol');
+assertEquals(getWeatherSymbol('rain'), '☂', 'rain');
+assertEquals(getWeatherSymbol('nope'), '?', 'unknown name');
+assertEquals(getWeatherSymbol(undefined), '?', 'undefined');
+
+console.log('\nTest 3: truncateText');
+assertEquals(truncateText(ctx, 'hello', 50), 'hello', 'exactly fits: unchanged');
+assertEquals(truncateText(ctx, 'hi', 100), 'hi', 'short: unchanged');
+{
+    const out = truncateText(ctx, 'hello world, this is long', 100);
+    check(out.endsWith('...'), `long text ends in "..." (got "${out}")`);
+    check(ctx.measureText(out).width <= 100, 'and fits maxWidth');
+    check(out.length > 3, 'and keeps some of the text');
+}
+{
+    const out = truncateText(ctx, 'hello world', 5);
+    check(typeof out === 'string' && out.endsWith('...'), `tiny maxWidth terminates (got "${out}")`);
+}
+
+console.log('\nTest 4: wrapText');
+assertEquals(wrapText(ctx, 'aaa bbb ccc', 70), ['aaa bbb', 'ccc'], 'breaks on spaces');
+assertEquals(wrapText(ctx, 'aaa bbb ccc', 1000), ['aaa bbb ccc'], 'all fits on one line');
+assertEquals(wrapText(ctx, 'abcdefghijklmnop', 50), ['abcdefghijklmnop'], 'a single long word stays on one line');
+assertEquals(wrapText(ctx, 'hi abcdefghijklmnop yo', 50), ['hi', 'abcdefghijklmnop', 'yo'], 'long word gets its own line');
+assertEquals(wrapText(ctx, '', 50), [], 'empty string gives []');
+
+console.log('\nTest 5: getDailyQuote with a temp quotes file');
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'render-utils-test-'));
+function writeQuotes(name, contents) {
+    const p = path.join(tmpDir, name);
+    fs.writeFileSync(p, contents);
+    return p;
+}
+const PLACEHOLDER = { text: 'Add quotes to server/quotes.json', author: '', source: '' };
+try {
+    const three = writeQuotes('three.json', JSON.stringify([
+        { text: 'A', author: 'a', source: '' },
+        { text: 'B', author: 'b', source: '' },
+        { text: 'C', author: 'c', source: '' }
+    ]));
+    // 02:00, not 00:05: in Chicago summer the existing day-of-year math is an
+    // hour short, so the quote only flips at 01:00 (see NIGHT_TODOS.md).
+    const morning = getDailyQuote(new Date(2026, 5, 10, 2, 0), three);
+    const evening = getDailyQuote(new Date(2026, 5, 10, 23, 55), three);
+    assertEquals(evening, morning, 'same day gives the same quote');
+
+    const texts = [];
+    for (let day = 10; day < 16; day++) {
+        texts.push(getDailyQuote(new Date(2026, 5, day, 12, 0), three).text);
+    }
+    const order = ['A', 'B', 'C'];
+    const startIdx = order.indexOf(texts[0]);
+    check(startIdx >= 0, 'first day picks a listed quote');
+    assertEquals(
+        texts,
+        Array.from({ length: 6 }, (_, i) => order[(startIdx + i) % 3]),
+        'consecutive days walk the list and wrap around'
+    );
+
+    console.log('\nTest 6: unusable quotes file gives the placeholder');
+    const noon = new Date(2026, 5, 10, 12, 0);
+    assertEquals(getDailyQuote(noon, writeQuotes('empty.json', '[]')), PLACEHOLDER, 'empty array');
+    assertEquals(getDailyQuote(noon, writeQuotes('object.json', '{}')), PLACEHOLDER, 'object, not an array');
+    assertEquals(getDailyQuote(noon, writeQuotes('null.json', 'null')), PLACEHOLDER, 'null');
+    assertEquals(getDailyQuote(noon, writeQuotes('bad.json', 'not json')), PLACEHOLDER, 'not json');
+    assertEquals(getDailyQuote(noon, path.join(tmpDir, 'missing.json')), PLACEHOLDER, 'missing file');
+
+    console.log('\nTest 7: the real quotes.json');
+    const real = getDailyQuote(new Date(2026, 5, 10, 12, 0));
+    check(real && typeof real.text === 'string' && real.text.length > 0, 'returns an object with non-empty text');
+    check(real.text !== PLACEHOLDER.text, 'and is not the placeholder');
+} finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+}
+
+console.log('\nTest 8: batteryIcon thresholds');
+const expected = [[0, '▁'], [10, '▁'], [11, '▃'], [25, '▃'], [26, '▅'], [50, '▅'], [51, '▇'], [75, '▇'], [76, '█'], [100, '█']];
+for (const [level, icon] of expected) {
+    assertEquals(batteryIcon(level), icon, `${level}% -> ${icon}`);
+}
+
+console.log(`\n${testsPassed} passed, ${testsFailed} failed`);
+process.exit(testsFailed > 0 ? 1 : 0);

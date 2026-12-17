@@ -8,6 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const TransitService = require('./transit-service');
+const STOPS = require('./transit-stops');
 
 let testsPassed = 0;
 let testsFailed = 0;
@@ -24,6 +25,121 @@ function assert(condition, message) {
 
 function loadFixture(name) {
     return JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'transit', name), 'utf8'));
+}
+
+const GOOD_BUS = { stpid: '5759', rt: '8', des: '79th', dly: false, prdctdn: '5' };
+const GOOD_TRAIN = { stpId: '30256', rt: 'Red', destNm: '95th/Dan Ryan', arrT: '2026-08-10T08:35:00', isApp: '1', isDly: '0' };
+const TRAIN_NOW = new Date('2026-08-10T08:32:00').getTime();
+
+function throws(fn) {
+    try { fn(); return false; } catch (e) { return true; }
+}
+
+function busFor(result, route) {
+    return result.find(b => b.route === route);
+}
+
+function allBusStopsPresentAndEmpty(result) {
+    return result.length === STOPS.bus.length && result.every(b => Array.isArray(b.arrivals) && b.arrivals.length === 0);
+}
+
+function allLinesPresentAndEmpty(result) {
+    return result.length === STOPS.rail.lines.length && result.every(l => Array.isArray(l.arrivals) && l.arrivals.length === 0);
+}
+
+function runOddPayloadTests(service) {
+    console.log('Test 8: parseBusPredictions with odd payloads');
+    const oneBus = service.parseBusPredictions({ 'bustime-response': { prd: GOOD_BUS } });
+    assert(busFor(oneBus, '8').arrivals.length === 1 && busFor(oneBus, '8').arrivals[0].minutes === 5,
+        'A single prd object (not an array) still shows up for its stop');
+    assert(oneBus.length === STOPS.bus.length, 'Every configured stop is still returned');
+
+    for (const [label, prd] of [['null', null], ['a string', 'x'], ['a number', 7], ['undefined', undefined]]) {
+        let result;
+        const threw = throws(() => { result = service.parseBusPredictions({ 'bustime-response': { prd } }); });
+        assert(!threw && allBusStopsPresentAndEmpty(result), `prd: ${label} gives empty arrivals for every stop, no throw`);
+    }
+
+    let mixed;
+    assert(!throws(() => { mixed = service.parseBusPredictions({ 'bustime-response': { prd: [null, 'x', 3, [], GOOD_BUS] } }); }),
+        'prd with null/string/number/array entries does not throw');
+    assert(busFor(mixed, '8').arrivals.length === 1, 'Only the valid object in a mixed list is used');
+
+    for (const [label, raw] of [['null', null], ['an empty object', {}], ['a string', 'oops'], ['bustime-response null', { 'bustime-response': null }], ['bustime-response a string', { 'bustime-response': 'x' }]]) {
+        let result;
+        const threw = throws(() => { result = service.parseBusPredictions(raw); });
+        assert(!threw && allBusStopsPresentAndEmpty(result), `raw is ${label}: every stop present with arrivals: []`);
+    }
+
+    // Pins today's behavior on purpose (spec 30): a non-numeric countdown such
+    // as 'DLY' reads as 0 minutes. Not endorsed: see NIGHT_TODOS.md. If fixed, change this on purpose.
+    const unparseable = service.parseBusPredictions({ 'bustime-response': { prd: [{ ...GOOD_BUS, prdctdn: 'soon' }, { ...GOOD_BUS, prdctdn: 'DUE' }] } });
+    assert(busFor(unparseable, '8').arrivals.length === 2 && busFor(unparseable, '8').arrivals.every(a => a.minutes === 0),
+        'An unparseable prdctdn keeps today\'s result (0 minutes) and DUE is 0');
+    assert(unparseable.every(b => b.arrivals.every(a => Number.isFinite(a.minutes))), 'Bus minutes are always finite');
+    console.log();
+
+    console.log('Test 9: parseTrainArrivals with odd payloads');
+    const oneTrain = service.parseTrainArrivals({ ctatt: { eta: GOOD_TRAIN } }, TRAIN_NOW);
+    const oneRed = oneTrain.find(l => l.route === 'Red');
+    assert(oneRed.arrivals.length === 1 && oneRed.arrivals[0].minutes === 3, 'A single eta object (not an array) still shows up');
+    assert(oneRed.arrivals[0].isApproaching === true, 'The single eta keeps its fields');
+
+    for (const [label, eta] of [['null', null], ['a string', 'x'], ['a number', 7], ['undefined', undefined]]) {
+        let result;
+        const threw = throws(() => { result = service.parseTrainArrivals({ ctatt: { eta } }, TRAIN_NOW); });
+        assert(!threw && allLinesPresentAndEmpty(result), `eta: ${label} gives empty arrivals for every line, no throw`);
+    }
+
+    let mixedTrains;
+    assert(!throws(() => { mixedTrains = service.parseTrainArrivals({ ctatt: { eta: [null, 'x', GOOD_TRAIN] } }, TRAIN_NOW); }),
+        'eta with null/string entries does not throw');
+    assert(mixedTrains.find(l => l.route === 'Red').arrivals.length === 1, 'Only the valid object in a mixed eta list is used');
+
+    const badArrT = [
+        { rt: 'Red', stpId: '30256', arrT: 'garbage' },
+        { rt: 'Red', stpId: '30256' },
+        { rt: 'Red', stpId: '30256', arrT: null },
+        { rt: 'Red', stpId: '30256', arrT: '' },
+        GOOD_TRAIN
+    ];
+    const filtered = service.parseTrainArrivals({ ctatt: { eta: badArrT } }, TRAIN_NOW);
+    const filteredRed = filtered.find(l => l.route === 'Red');
+    assert(filteredRed.arrivals.length === 1, 'Entries with a missing or bad arrT are skipped; only the good one is kept');
+    assert(filtered.every(l => l.arrivals.every(a => Number.isFinite(a.minutes))), 'No NaN minutes anywhere (Number.isFinite)');
+    assert(!/"minutes":null/.test(JSON.stringify(filtered)), 'Serialized output has no null minutes');
+
+    for (const [label, raw] of [['null', null], ['an empty object', {}], ['a string', 'oops'], ['ctatt null', { ctatt: null }]]) {
+        let result;
+        const threw = throws(() => { result = service.parseTrainArrivals(raw, TRAIN_NOW); });
+        assert(!threw && allLinesPresentAndEmpty(result), `raw is ${label}: every line present with arrivals: []`);
+    }
+    console.log();
+
+    console.log('Test 10: parseAlerts with odd payloads');
+    for (const [label, raw] of [
+        ['Alert: null', { CTAAlerts: { Alert: null } }],
+        ['Alert: [null]', { CTAAlerts: { Alert: [null] } }],
+        ['Alert: a string', { CTAAlerts: { Alert: 'x' } }],
+        ['raw null', null],
+        ['raw {}', {}],
+        ['raw a string', 'oops']
+    ]) {
+        let result;
+        const threw = throws(() => { result = service.parseAlerts(raw); });
+        assert(!threw && Array.isArray(result) && result.length === 0, `${label} gives []`);
+    }
+
+    const goodAlert = { Headline: 'Red Line delays', SeverityCSS: 'major', MajorAlert: '1', ImpactedService: { Service: { ServiceId: 'Red' } } };
+    const singleAlert = service.parseAlerts({ CTAAlerts: { Alert: goodAlert } });
+    assert(singleAlert.length === 1 && singleAlert[0].routes[0] === 'Red', 'A single Alert object still parses (existing behavior kept)');
+    let oddServices;
+    assert(!throws(() => {
+        oddServices = service.parseAlerts({ CTAAlerts: { Alert: [null, { ...goodAlert, ImpactedService: { Service: [null, { ServiceId: 'Brn' }] } }] } });
+    }), 'A null entry in Alert or in Service does not throw');
+    assert(oddServices.length === 1 && oddServices[0].routes.length === 1 && oddServices[0].routes[0] === 'Brn',
+        'Only the valid alert and service are kept');
+    console.log();
 }
 
 async function runTests() {
@@ -102,6 +218,9 @@ async function runTests() {
     const lateNightData = await lateNight.getTransitData();
     assert(lateNightData.hasAnyArrivals === false, 'Empty bus + train fixtures produce hasAnyArrivals=false');
     console.log();
+
+    // Tests 8-10: odd CTA payloads (numbered in the order they were added).
+    runOddPayloadTests(service);
 
     // Cleanup test cache dirs
     for (const dir of ['transit-test', 'transit-test-latenight']) {
