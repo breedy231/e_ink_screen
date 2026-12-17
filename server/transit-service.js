@@ -20,6 +20,23 @@ const STOPS = require('./transit-stops');
 
 const ROUTE_IDS_FOR_ALERTS = ['8', '146', '151', 'Red', 'Brn'];
 
+/**
+ * CTA's JSON comes from an XML converter, so a list with one item arrives as
+ * a bare object, and an empty or odd one may be null or a string. Return an
+ * array of plain objects only: an array stays an array, a lone object becomes
+ * [object], anything else becomes []. Entries that are not plain objects
+ * (null, strings, numbers, nested arrays) are dropped so the parsers can read
+ * fields without guarding each one.
+ */
+function isPlainObject(x) {
+    return x !== null && typeof x === 'object' && !Array.isArray(x);
+}
+
+function asList(x) {
+    const list = Array.isArray(x) ? x : [x];
+    return list.filter(isPlainObject);
+}
+
 class TransitService {
     constructor(options = {}) {
         this.busApiKey = options.busApiKey || config.CTA_BUS_API_KEY;
@@ -155,7 +172,7 @@ class TransitService {
     // ---- parsers (raw CTA shape -> our shape) ----
 
     parseBusPredictions(raw) {
-        const prds = (raw && raw['bustime-response'] && raw['bustime-response'].prd) || [];
+        const prds = asList(raw && raw['bustime-response'] && raw['bustime-response'].prd);
         return STOPS.bus.map(stopCfg => {
             const arrivals = prds
                 .filter(p => p.rt === stopCfg.route && p.stpid === stopCfg.stopId)
@@ -180,17 +197,24 @@ class TransitService {
     }
 
     parseTrainArrivals(raw, nowMs) {
-        const etas = (raw && raw.ctatt && raw.ctatt.eta) || [];
+        const etas = asList(raw && raw.ctatt && raw.ctatt.eta);
         const now = nowMs || (raw && raw.ctatt && raw.ctatt.tmst ? new Date(raw.ctatt.tmst).getTime() : Date.now());
         return STOPS.rail.lines.map(lineCfg => {
             const arrivals = etas
                 .filter(e => e.rt === lineCfg.route && e.stpId === lineCfg.platformStopId)
                 .map(e => ({
-                    minutes: Math.max(0, Math.round((new Date(e.arrT).getTime() - now) / 60000)),
+                    // new Date(null) is the epoch, not NaN, so only parse a
+                    // non-empty string; anything else has no usable arrival time.
+                    minutes: typeof e.arrT === 'string' && e.arrT
+                        ? Math.max(0, Math.round((new Date(e.arrT).getTime() - now) / 60000))
+                        : NaN,
                     destination: e.destNm,
                     isDelayed: e.isDly === '1',
                     isApproaching: e.isApp === '1'
                 }))
+                // An entry without a usable time would show as NaN (null in
+                // JSON) and sort unpredictably; show the good rows instead.
+                .filter(a => Number.isFinite(a.minutes))
                 .sort((a, b) => a.minutes - b.minutes)
                 .slice(0, 3);
             return {
@@ -203,16 +227,13 @@ class TransitService {
     }
 
     parseAlerts(raw) {
-        const alerts = (raw && raw.CTAAlerts && raw.CTAAlerts.Alert) || [];
-        const list = Array.isArray(alerts) ? alerts : [alerts];
-        return list
+        return asList(raw && raw.CTAAlerts && raw.CTAAlerts.Alert)
             // 'special-note' is amenity noise (elevator/escalator outages) —
             // CTA tags these with our routes too since they sit on the line,
             // but they're not something a departure screen should surface.
             .filter(a => a.SeverityCSS !== 'special-note')
             .map(a => {
-                const services = (a.ImpactedService && a.ImpactedService.Service) || [];
-                const serviceList = Array.isArray(services) ? services : [services];
+                const serviceList = asList(a.ImpactedService && a.ImpactedService.Service);
                 return {
                     routes: serviceList.map(s => s.ServiceId).filter(Boolean),
                     headline: a.Headline,
