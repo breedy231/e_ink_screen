@@ -31,6 +31,10 @@ jobs:
         working-directory: server
         run: npm ci
 
+      - name: Lint
+        working-directory: server
+        run: npm run lint
+
       # Runs every *.test.js file in the npm test script. They use fixtures and mocks only: no
       # secrets, Pi, Kindle, or network access to home devices needed.
       - name: Run tests
