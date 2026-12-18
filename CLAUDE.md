@@ -172,6 +172,9 @@ mount -o remount,rw /                 # /etc is read-only; remount to edit, then
 # Server unit tests
 cd server && npm test
 
+# Lint (ESLint, server/*.js)
+cd server && npm run lint
+
 # Render layouts locally (no network/device needed)
 cd server && node generate-flexible-dashboard.js wild-swiss --mock
 node generate-flexible-dashboard.js --list
