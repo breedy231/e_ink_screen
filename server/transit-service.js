@@ -198,7 +198,12 @@ class TransitService {
 
     parseTrainArrivals(raw, nowMs) {
         const etas = asList(raw && raw.ctatt && raw.ctatt.eta);
-        const now = nowMs || (raw && raw.ctatt && raw.ctatt.tmst ? new Date(raw.ctatt.tmst).getTime() : Date.now());
+        // Reference time, in order: a finite nowMs, a tmst that parses, the
+        // clock. A garbage tmst must not make every minutes NaN (that drops
+        // every train and blanks the rail row).
+        const tmst = raw && raw.ctatt && raw.ctatt.tmst;
+        const tmstMs = typeof tmst === 'string' ? new Date(tmst).getTime() : NaN;
+        const now = Number.isFinite(nowMs) ? nowMs : (Number.isFinite(tmstMs) ? tmstMs : Date.now());
         return STOPS.rail.lines.map(lineCfg => {
             const arrivals = etas
                 .filter(e => e.rt === lineCfg.route && e.stpId === lineCfg.platformStopId)

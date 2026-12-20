@@ -114,6 +114,35 @@ function runOddPayloadTests(service) {
         const threw = throws(() => { result = service.parseTrainArrivals(raw, TRAIN_NOW); });
         assert(!threw && allLinesPresentAndEmpty(result), `raw is ${label}: every line present with arrivals: []`);
     }
+
+    // A tmst that does not parse must not blank the rail row: fall back to the
+    // clock. Date.now is stubbed (and restored) so the result is deterministic
+    // in any time zone; GOOD_TRAIN arrives 3 minutes after TRAIN_NOW.
+    const realNow = Date.now;
+    const redMinutesWithClockAt = (clockMs, raw, nowMs) => {
+        Date.now = () => clockMs;
+        try {
+            const red = service.parseTrainArrivals(raw, nowMs).find(l => l.route === 'Red');
+            return red.arrivals.map(a => a.minutes);
+        } finally {
+            Date.now = realNow;
+        }
+    };
+    const validTmst = '2026-08-10T08:30:00';
+    assert(JSON.stringify(redMinutesWithClockAt(TRAIN_NOW, { ctatt: { tmst: 'garbage', eta: GOOD_TRAIN } })) === '[3]',
+        'A garbage tmst falls back to the clock: the train is kept with correct minutes');
+    assert(JSON.stringify(redMinutesWithClockAt(TRAIN_NOW, { ctatt: { eta: GOOD_TRAIN } })) === '[3]',
+        'A missing tmst falls back to the clock');
+    assert(JSON.stringify(redMinutesWithClockAt(TRAIN_NOW, { ctatt: { tmst: '', eta: GOOD_TRAIN } })) === '[3]',
+        'An empty tmst falls back to the clock');
+    assert(JSON.stringify(redMinutesWithClockAt(TRAIN_NOW, { ctatt: { tmst: 12345, eta: GOOD_TRAIN } })) === '[3]',
+        'A non-string tmst falls back to the clock');
+    assert(JSON.stringify(redMinutesWithClockAt(TRAIN_NOW, { ctatt: { tmst: validTmst, eta: GOOD_TRAIN } }, NaN)) === '[5]',
+        'nowMs: NaN with a valid tmst falls back to tmst (not the clock)');
+    assert(JSON.stringify(redMinutesWithClockAt(TRAIN_NOW, { ctatt: { tmst: 'garbage', eta: GOOD_TRAIN } }, NaN)) === '[3]',
+        'nowMs: NaN and a garbage tmst falls back to the clock');
+    assert(JSON.stringify(redMinutesWithClockAt(0, { ctatt: { tmst: validTmst, eta: GOOD_TRAIN } }, TRAIN_NOW)) === '[3]',
+        'A finite nowMs wins over tmst and the clock');
     console.log();
 
     console.log('Test 10: parseAlerts with odd payloads');
