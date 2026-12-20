@@ -22,4 +22,3 @@ Today the field says `>=14.0.0`.
 
 `cd server && npm test` passes and `git diff --stat` shows only
 `server/package.json` (and the one lockfile line if it exists).
-Remove the `engines` line from `NIGHT_TODOS.md`.

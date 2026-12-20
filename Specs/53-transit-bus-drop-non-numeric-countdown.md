@@ -45,5 +45,4 @@ test that pins this on purpose.
 
 ## Done when
 
-`cd server && npm test` passes. Remove the `parseBusPredictions` / `DLY` line
-from `NIGHT_TODOS.md`.
+`cd server && npm test` passes.

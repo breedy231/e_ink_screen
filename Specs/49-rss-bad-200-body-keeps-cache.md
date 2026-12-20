@@ -34,4 +34,4 @@ digest, becomes `source: 'api'`, and overwrites the good cache.
 ## Done when
 
 `cd server && npm test` passes. Valid payloads and the existing fixture give
-identical output. Finish the `NIGHT_TODOS.md` cleanup described in spec 48.
+identical output.

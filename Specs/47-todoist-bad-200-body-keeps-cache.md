@@ -38,5 +38,4 @@ made parse-before-save and array checks; this closes the remaining gap.)
 ## Done when
 
 `cd server && npm test` passes (also `TZ=UTC node todoist-service.test.js`).
-Valid payloads give identical output. Remove the matching line about
-`todoist-service.js:113` from `NIGHT_TODOS.md`.
+Valid payloads give identical output.

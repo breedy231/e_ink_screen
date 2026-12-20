@@ -38,6 +38,4 @@ whatever `/goals/daily-nutrition` and `/recovery-summary` sent. A body like
 ## Done when
 
 `cd server && npm test` passes. Valid payloads and the existing fixtures give
-identical output. Remove the matching fitness/rss line from `NIGHT_TODOS.md`
-only when spec 49 has also landed (edit the line to say which service is
-left).
+identical output.
