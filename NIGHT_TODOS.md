@@ -12,3 +12,4 @@
 - server/fitness-service.js, rss-service.js, todoist-service.js, transit-service.js: `tryParse` and the cache/expired-cache chain are copied four times; extract one shared helper.
 - server/package.json:engines says node >=14 but ESLint 10 (devDependency) needs Node 20.19+; consider bumping engines.
 - server/calendar-service.js:68 unused local 'tomorrow' in mock data (lint warning); safe to delete.
+- server/calendar-service.js:67 `today` (and `now` feeding it) is unused in getMockCalendarData() after spec 34 removed `tomorrow`; 1 lint warning left. Delete both lines to reach zero.

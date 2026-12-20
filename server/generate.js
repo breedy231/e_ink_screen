@@ -55,7 +55,7 @@ function loadLayout(layoutName) {
     try {
         return JSON.parse(fs.readFileSync(layoutPath, 'utf8'));
     } catch (error) {
-        throw new Error(`Failed to parse layout file ${layoutName}: ${error.message}`);
+        throw new Error(`Failed to parse layout file ${layoutName}: ${error.message}`, { cause: error });
     }
 }
 

@@ -65,7 +65,6 @@ class CalendarService {
     getMockCalendarData() {
         const now = new Date();
         const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-        const tomorrow = new Date(today.getTime() + 24 * 60 * 60 * 1000);
 
         return {
             today: [

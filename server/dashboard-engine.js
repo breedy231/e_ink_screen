@@ -1178,7 +1178,7 @@ class SwissPosterComponent extends ComponentBase {
             ctx.font = '15px sans-serif';
             let detailY = rule1 + 44;
             if (cur.windSpeed) { ctx.fillText(`Wind ${cur.windSpeed}`, rightCol, detailY); detailY += 20; }
-            if (cur.humidity) { ctx.fillText(`Humidity ${cur.humidity}`, rightCol, detailY); detailY += 20; }
+            if (cur.humidity) { ctx.fillText(`Humidity ${cur.humidity}`, rightCol, detailY); }
         }
 
         // === Thin rule ===
