@@ -17,6 +17,17 @@ const config = require('./config');
  * configured means fixtures.
  */
 
+/**
+ * A usable body weight: a number, or a numeric string, that is finite and > 0.
+ * Returns it as a number, else null. Booleans, arrays and objects are rejected
+ * (Number(true) is 1, Number([80]) is 80) so they can't pass as a weight.
+ */
+function positiveFiniteNumber(v) {
+    if (typeof v !== 'number' && typeof v !== 'string') return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 class FitnessService {
     constructor(options = {}) {
         this.apiUrl = options.apiUrl || config.FITLOCAL_API_URL;
@@ -107,13 +118,15 @@ class FitnessService {
         // Keep only what we render — /health-snapshots is ~350 rows and
         // this raw blob gets cached to disk.
         const weighted = (Array.isArray(snapshots) ? snapshots : [])
-            .filter(r => r.bodyWeightKg)
+            .filter(r => r && typeof r === 'object' && positiveFiniteNumber(r.bodyWeightKg) !== null)
             .sort((a, b) => String(a.date).localeCompare(String(b.date)));
         const latest = weighted[weighted.length - 1] || null;
         return {
             nutrition,
             recovery,
-            latestSnapshot: latest ? { date: latest.date, bodyWeightKg: latest.bodyWeightKg } : null
+            latestSnapshot: latest
+                ? { date: latest.date, bodyWeightKg: positiveFiniteNumber(latest.bodyWeightKg) }
+                : null
         };
     }
 
@@ -131,12 +144,15 @@ class FitnessService {
             .map(m => ({ muscle: m.name, pct: Math.round(m.recoveryPct) }))
             .sort((a, b) => a.pct - b.pct);
         const snap = raw && raw.latestSnapshot;
+        // Old cache files and fixtures never went through fetchAll's filter,
+        // so a bad weight is re-checked here: null hides it, never "NaN lb".
+        const kg = snap && typeof snap === 'object' ? positiveFiniteNumber(snap.bodyWeightKg) : null;
 
         return {
-            weight: snap ? {
-                lb: Math.round(snap.bodyWeightKg * 2.2046 * 10) / 10,
+            weight: kg === null ? null : {
+                lb: Math.round(kg * 2.2046 * 10) / 10,
                 date: snap.date
-            } : null,
+            },
             nutrition: {
                 date: n.date || null,
                 isStale: n.isStale === true,

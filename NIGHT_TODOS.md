@@ -7,7 +7,6 @@
 - server/todoist-service.js:113 `fetchTasksAndProjects`: a 200 body without `results` (e.g. `{error: ...}`) becomes `{tasks: [], projects: []}`, which parses fine, overwrites a good cache and shows "nothing due". Spec 31 says `: []` literally; throwing instead would keep the cache. Same shape of problem for a hand-written `{}` cache file (parses to empty, never reaches the fixture).
 - server/todoist-service.js:213 a parse failure on a fresh API response is logged as "Todoist API failed" (same as a network error); cosmetic.
 - server/fitness-service.js:113 and server/rss-service.js:96: a 200 body that is not a real payload (`{error: ...}`, `{}`) now parses to an empty result, gets `source: 'api'` and overwrites a good cache (same gap as todoist-service.js:113). A usable-data gate (fitness: `nutrition` object or `recovery.muscles` array; rss: `themes` array) would keep the cache; left out of spec 32, needs a decision.
-- server/fitness-service.js:~135 `parseData`: a non-numeric `latestSnapshot.bodyWeightKg` (e.g. "abc") shows as `NaN lb`; guard with `Number.isFinite`.
 - server/fitness-service.js, rss-service.js, todoist-service.js, transit-service.js: `tryParse` and the cache/expired-cache chain are copied four times; extract one shared helper.
 - server/package.json:engines says node >=14 but ESLint 10 (devDependency) needs Node 20.19+; consider bumping engines.
 - server/calendar-service.js:68 unused local 'tomorrow' in mock data (lint warning); safe to delete.

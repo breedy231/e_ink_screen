@@ -99,6 +99,54 @@ async function runTests() {
     const noRecovery = service.parseData({ recovery: null });
     assert(noRecovery.recovery.length === 0 && noRecovery.fullyRecovered === false, 'null recovery -> empty');
 
+    console.log('\nBody weight must be a positive finite number:');
+    const weightOf = (bodyWeightKg) =>
+        service.parseData({ latestSnapshot: { bodyWeightKg, date: '2026-12-01' } }).weight;
+    assert(weightOf('abc') === null, "'abc' -> weight null, not NaN lb");
+    assert(weightOf('80') && weightOf('80').lb === 176.4, "numeric string '80' -> 176.4 lb");
+    assert(weightOf(0) === null, '0 -> weight null');
+    assert(weightOf(-5) === null, 'negative -> weight null');
+    assert(weightOf(null) === null && weightOf(undefined) === null, 'null / missing -> weight null');
+    assert(weightOf(Infinity) === null && weightOf(NaN) === null, 'Infinity / NaN -> weight null');
+    assert(weightOf(true) === null && weightOf([80]) === null && weightOf('') === null,
+        'true / [80] / empty string -> weight null');
+    const w80 = weightOf(80);
+    assert(w80 && w80.lb === 176.4 && w80.date === '2026-12-01', '80 kg -> 176.4 lb with its date (unchanged)');
+    assert(weightOf(74.71).lb === 164.7, '74.71 kg -> 164.7 lb (unchanged)');
+    assert(service.parseData({ latestSnapshot: 'oops' }).weight === null, 'non-object snapshot -> weight null');
+    assert(service.parseData({ latestSnapshot: 5 }).weight === null, 'number snapshot -> weight null');
+
+    console.log('\nfetchAll picks the newest usable weight row:');
+    const stubFetch = (snapshots) => {
+        const svc = new FitnessService({
+            apiKey: 'test-key',
+            cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'fitness-test-'))
+        });
+        svc.httpGetJson = async (urlPath) => {
+            if (urlPath === '/health-snapshots') return snapshots;
+            return {};
+        };
+        return svc;
+    };
+    let fetched = await stubFetch([
+        { date: '2026-12-05', bodyWeightKg: 'abc' },
+        { date: '2026-12-04', bodyWeightKg: 0 },
+        { date: '2026-12-03', bodyWeightKg: -2 },
+        { date: '2026-12-02', bodyWeightKg: {} },
+        null,
+        'row',
+        { date: '2026-12-01', bodyWeightKg: 80 },
+        { date: '2026-11-01', bodyWeightKg: 79 }
+    ]).fetchAll();
+    assert(fetched.latestSnapshot && fetched.latestSnapshot.date === '2026-12-01',
+        'bad newer rows skipped, newest good row chosen');
+    assert(fetched.latestSnapshot.bodyWeightKg === 80, 'good weight stored');
+    fetched = await stubFetch([{ date: '2026-12-02', bodyWeightKg: '81.5' }]).fetchAll();
+    assert(fetched.latestSnapshot.bodyWeightKg === 81.5, 'numeric string is stored as a number');
+    fetched = await stubFetch([{ date: '2026-12-02', bodyWeightKg: 'abc' }, { date: '2026-12-01', bodyWeightKg: null }]).fetchAll();
+    assert(fetched.latestSnapshot === null, 'no usable rows -> latestSnapshot null');
+    assert(fetched.latestSnapshot === null && service.parseData(fetched).weight === null, 'and weight null end to end');
+
     console.log('\nBad payloads must not poison the cache:');
     // After the parser hardening no JSON shape makes parseData throw, so the
     // chain tests force a throw with a marker payload ({ __bad: true }).
