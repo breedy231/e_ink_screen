@@ -5,9 +5,8 @@
  * Run with: node server/render-utils.test.js
  *
  * Every Date is built with the local-time constructor, so these pass in
- * both America/Chicago and UTC. The "same day" quote check deliberately
- * avoids 00:00-00:59: getDailyQuote flips at 01:00 in Chicago summer (known,
- * logged in NIGHT_TODOS.md, out of scope for spec 27).
+ * both America/Chicago and UTC. The quote checks include 00:05 on purpose:
+ * getDailyQuote must flip at local midnight in daylight time too.
  */
 
 const fs = require('fs');
@@ -98,9 +97,9 @@ try {
         { text: 'B', author: 'b', source: '' },
         { text: 'C', author: 'c', source: '' }
     ]));
-    // 02:00, not 00:05: in Chicago summer the existing day-of-year math is an
-    // hour short, so the quote only flips at 01:00 (see NIGHT_TODOS.md).
-    const morning = getDailyQuote(new Date(2026, 5, 10, 2, 0), three);
+    // 00:05 is the case that used to break: in Chicago summer the old
+    // day-of-year math was an hour short, so the quote only flipped at 01:00.
+    const morning = getDailyQuote(new Date(2026, 5, 10, 0, 5), three);
     const evening = getDailyQuote(new Date(2026, 5, 10, 23, 55), three);
     assertEquals(evening, morning, 'same day gives the same quote');
 
@@ -115,6 +114,28 @@ try {
         texts,
         Array.from({ length: 6 }, (_, i) => order[(startIdx + i) % 3]),
         'consecutive days walk the list and wrap around'
+    );
+
+    // Summer and winter: 00:05 and 23:55 agree, and the next day's 00:05 differs.
+    for (const [y, m, d] of [[2026, 6, 4], [2026, 0, 15]]) {
+        const label = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        const early = getDailyQuote(new Date(y, m, d, 0, 5), three);
+        const late = getDailyQuote(new Date(y, m, d, 23, 55), three);
+        const nextEarly = getDailyQuote(new Date(y, m, d + 1, 0, 5), three);
+        assertEquals(early, late, `${label}: 00:05 and 23:55 give the same quote`);
+        check(late.text !== nextEarly.text, `${label}: 23:55 and the next 00:05 give different quotes`);
+    }
+
+    // Winter noon is unchanged from the old formula: Jan 15 is day 15, so quotes[15 % 3].
+    assertEquals(
+        getDailyQuote(new Date(2026, 0, 15, 12, 0), three),
+        { text: 'A', author: 'a', source: '' },
+        'noon on 2026-01-15 is day 15 -> quotes[0]'
+    );
+    assertEquals(
+        getDailyQuote(new Date(2026, 0, 16, 12, 0), three),
+        { text: 'B', author: 'b', source: '' },
+        'noon on 2026-01-16 is day 16 -> quotes[1]'
     );
 
     console.log('\nTest 6: unusable quotes file gives the placeholder');
