@@ -169,7 +169,7 @@ class PokemonService {
             await execPromise(command);
             return outputPath;
         } catch (error) {
-            throw new Error(`E-ink optimization failed: ${error.message}`);
+            throw new Error(`E-ink optimization failed: ${error.message}`, { cause: error });
         }
     }
 

@@ -315,8 +315,8 @@ const homeSnapshots = (home) => {
     return fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => /^byos-\d{8}-\d{6}\.sqlite$/.test(n)) : [];
 };
 
-console.log('\nBYOS_BACKUP_DIR unset, empty, blank, "." or "./": the default folder, nothing in the cwd');
-for (const [label, value] of [['unset', null], ['empty', ''], ['whitespace only', '   '], ['"."', '.'], ['"./"', './'], ['"." with padding', '  .  '], ['tab only', '\t'], ['newline only', '\n']]) {
+console.log('\nBYOS_BACKUP_DIR unset, empty, blank, or only dots and slashes ("." "./" "./." "././" ".//"): the default folder, nothing in the cwd');
+for (const [label, value] of [['unset', null], ['empty', ''], ['whitespace only', '   '], ['"."', '.'], ['"./"', './'], ['"./."', './.'], ['"././"', '././'], ['".//"', './/'], ['"./././."', './././.'], ['"././/"', '././/'], ['"." with padding', '  .  '], ['"./." with padding', ' \t./.\t '], ['tab only', '\t'], ['newline only', '\n']]) {
     withHomeAndCwd((sb, home, cwd) => {
         const r = sb.run({ cwd, env: { HOME: home, BYOS_BACKUP_DIR: value } });
         check(r.status === 0, `${label}: exit code 0`, `status ${r.status}: ${r.stderr}`);
@@ -339,6 +339,32 @@ withHomeAndCwd((sb, home, cwd) => {
     check(r.status === 0 && sb.snapshots().length === 1, 'the snapshot is in the given folder', `status ${r.status}`);
     check(!fs.existsSync(path.join(home, 'byos-backups')), 'the default folder is not created');
 });
+
+// Relative values that are NOT just "the current directory" must still be used
+// as given. The cwd is the throwaway <sandbox>/cwd, so nothing lands anywhere real.
+console.log('\nBYOS_BACKUP_DIR a relative path with a real name or "..": used as given, not the default');
+for (const [label, value, expected] of [
+    ['"./x"', './x', 'x'],
+    ['".hidden"', '.hidden', '.hidden'],
+    ['"./.hidden"', './.hidden', '.hidden'],
+    ['"./x/."', './x/.', 'x']
+]) {
+    withHomeAndCwd((sb, home, cwd) => {
+        sb.run({ cwd, env: { HOME: home, BYOS_BACKUP_DIR: value } });
+        const dir = path.join(cwd, expected);
+        const snaps = fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => /^byos-\d{8}-\d{6}\.sqlite$/.test(n)) : [];
+        check(snaps.length === 1, `${label}: the snapshot is in <cwd>/${expected}`, fs.readdirSync(cwd).join(', '));
+        check(!fs.existsSync(path.join(home, 'byos-backups')), `${label}: the default folder is not created`);
+    });
+}
+for (const [label, value, where] of [['".."', '..', (cwd) => path.dirname(cwd)], ['"./.."', './..', (cwd) => path.dirname(cwd)]]) {
+    withHomeAndCwd((sb, home, cwd) => {
+        sb.run({ cwd, env: { HOME: home, BYOS_BACKUP_DIR: value } });
+        const snaps = fs.readdirSync(where(cwd)).filter((n) => /^byos-\d{8}-\d{6}\.sqlite$/.test(n));
+        check(snaps.length === 1, `${label}: the snapshot is in the parent of the cwd`, fs.readdirSync(where(cwd)).join(', '));
+        check(!fs.existsSync(path.join(home, 'byos-backups')), `${label}: the default folder is not created`);
+    });
+}
 
 console.log('\nprune-backups.py fails after the snapshot was written');
 for (const pruneRc of [1, 2]) {

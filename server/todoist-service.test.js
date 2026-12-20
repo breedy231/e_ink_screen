@@ -103,6 +103,33 @@ async function runTests() {
     const nulls = service.parseTasks({ tasks: [null, { content: 'a' }], projects: [null] }, '2026-09-10', PERSONAL_TIME);
     assert(nulls.tasks.length === 1, 'spec case: [null, {content}] with projects [null] -> one task');
 
+    console.log('\nparseTasks tolerates a non-string due.date:');
+    const badDues = [
+        ['number', { date: 20261201 }],
+        ['object', { date: { x: 1 } }],
+        ['null due', null],
+        ['empty due', {}]
+    ];
+    for (const [label, due] of badDues) {
+        let parsed = null;
+        let threw = false;
+        try {
+            parsed = service.parseTasks(
+                { tasks: [{ content: 'bad', project_id: 'p1', priority: 1, due }, { content: 'ok', project_id: 'p1', priority: 1, due: { date: '2026-09-10' } }],
+                    projects: [{ id: 'p1', name: 'Inbox' }] },
+                '2026-09-12', PERSONAL_TIME
+            );
+        } catch (e) {
+            threw = true;
+        }
+        assert(!threw, `${label}: does not throw`);
+        const bad = parsed && parsed.tasks.find(t => t.content === 'bad');
+        const ok = parsed && parsed.tasks.find(t => t.content === 'ok');
+        assert(parsed && parsed.tasks.length === 2 && ok, `${label}: both tasks present`);
+        assert(bad && bad.time === null && bad.isOverdue === false, `${label}: bad task has time null, not overdue`);
+        assert(ok && ok.isOverdue === true, `${label}: normal task still parsed (overdue)`);
+    }
+
     console.log('\nfetchTasksAndProjects shape guard:');
     const odd = new TodoistService({ apiToken: 'test-token', cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'todoist-test-')) });
     odd.httpGetJson = async () => ({ results: { error: 'nope' } });

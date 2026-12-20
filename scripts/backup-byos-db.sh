@@ -38,12 +38,18 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONTAINER="${BYOS_CONTAINER:-prod-app-1}"
 DB_IN_CONTAINER="${BYOS_DB_PATH:-database/storage/database.sqlite}"
 # Backup folder: BYOS_BACKUP_DIR with surrounding whitespace trimmed. Unset,
-# empty, blank, "." and "./" all mean the default, so a stray value can never
-# make mkdir create a folder in the current directory (or one named "   ") that
-# prune-backups.py would then refuse.
+# empty, blank, and any relative spelling of "the current directory" ("." "./"
+# "./." "././" ".//") all mean the default, so a stray value can never make
+# mkdir create a folder in the current directory (or one named "   ") that
+# prune-backups.py would then refuse. Anything with another character, a "..",
+# or a leading "/" (absolute) is left exactly as given.
 DEST_DIR="${BYOS_BACKUP_DIR-}"
 DEST_DIR="${DEST_DIR#"${DEST_DIR%%[![:space:]]*}"}"
 DEST_DIR="${DEST_DIR%"${DEST_DIR##*[![:space:]]}"}"
+case "$DEST_DIR" in
+  /*|*..*|*[!./]*) ;;
+  .*) DEST_DIR="" ;;
+esac
 case "$DEST_DIR" in
   ''|.|./) DEST_DIR="$HOME/byos-backups" ;;
 esac

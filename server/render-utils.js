@@ -86,8 +86,12 @@ function getDailyQuote(now = new Date(), quotesPath = path.join(__dirname, 'quot
     // Parsed but unusable (empty, or not a list): same placeholder, so the
     // Quote component never reads `.text` of undefined.
     if (!Array.isArray(quotes) || quotes.length === 0) return placeholderQuote();
-    const start = new Date(now.getFullYear(), 0, 0);
-    const dayOfYear = Math.floor((now - start) / (1000 * 60 * 60 * 24));
+    // Calendar fields only: subtracting local-midnight Dates is an hour off
+    // between the March and November clock changes, so the quote would
+    // flip at 01:00 instead of midnight.
+    const dayOfYear = Math.round(
+        (Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.UTC(now.getFullYear(), 0, 0)) / 86400000
+    );
     return quotes[dayOfYear % quotes.length];
 }
 

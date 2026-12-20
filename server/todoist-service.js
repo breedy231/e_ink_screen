@@ -159,7 +159,11 @@ class TodoistService {
         const tasks = ((raw && raw.tasks) || [])
             .filter(t => t && typeof t === 'object')
             .map(t => {
-                const dueDate = t.due && t.due.date ? t.due.date.slice(0, 10) : null;
+                // Only a non-empty string is a usable date; anything else (number,
+                // object) is treated as "no due date" rather than rejecting the payload.
+                const dueDate = t.due && typeof t.due.date === 'string' && t.due.date
+                    ? t.due.date.slice(0, 10)
+                    : null;
                 return {
                     content: t.content,
                     project: projectNames[t.project_id] || null,
