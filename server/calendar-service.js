@@ -75,9 +75,6 @@ class CalendarService {
     }
 
     getMockCalendarData() {
-        const now = new Date();
-        const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-
         return {
             today: [
                 { time: '2:00 PM', name: 'Piano tuning - Marriot', allDay: false },

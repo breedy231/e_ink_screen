@@ -3,5 +3,3 @@
 - NIGHT_TODOS: `python3 -m unittest discover -s server -p "test_*.py"` errors locally with `No module named 'PIL'` (test_optimize_for_eink, test_trmnl_preview), before and after spec 30; CI installs requirements so it passes there.
 - server/todoist-service.js:213 a parse failure on a fresh API response is logged as "Todoist API failed" (same as a network error); cosmetic.
 - server/fitness-service.js, rss-service.js, todoist-service.js, transit-service.js: `tryParse` and the cache/expired-cache chain are copied four times; extract one shared helper.
-- server/calendar-service.js:68 unused local 'tomorrow' in mock data (lint warning); safe to delete.
-- server/calendar-service.js:67 `today` (and `now` feeding it) is unused in getMockCalendarData() after spec 34 removed `tomorrow`; 1 lint warning left. Delete both lines to reach zero.
