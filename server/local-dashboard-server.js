@@ -9,6 +9,17 @@ const { DeviceAlertRegistry } = require('./device-alerts');
 const { TrmnlStalenessAlertState } = require('./trmnl-staleness-alert');
 
 /**
+ * Clean the ?battery= query value for display. Returns the whole number as a
+ * string when raw is 1-3 digits and 0-100 ('078' -> '78'); null for anything
+ * else ('N/A', '101', '-5', '7.5', ' 50', '50%', '', null).
+ */
+function batteryLevelFromQuery(raw) {
+    if (typeof raw !== 'string' || !/^\d{1,3}$/.test(raw)) return null;
+    const n = parseInt(raw, 10);
+    return n >= 0 && n <= 100 ? String(n) : null;
+}
+
+/**
  * Local HTTP Server for Kindle Dashboard
  *
  * Thin HTTP layer: routing, caching, and battery notifications.
@@ -407,9 +418,12 @@ class LocalDashboardServer {
                 this.checkBedtimeAndNotify(device, batteryLevel, chargingStatus);
             }
 
-            // Construct deviceStats from query params
-            const deviceStats = batteryLevel ? {
-                battery: { level: batteryLevel, voltage: 'unknown' },
+            // Construct deviceStats from query params. The screen only ever
+            // sees a clean 0-100 number: a junk value (gasgauge error text,
+            // "N/A") is dropped rather than drawn.
+            const screenBatteryLevel = batteryLevelFromQuery(batteryLevel);
+            const deviceStats = screenBatteryLevel !== null ? {
+                battery: { level: screenBatteryLevel, voltage: 'unknown' },
                 charging: chargingStatus === '1',
             } : null;
 
@@ -839,6 +853,7 @@ Endpoints:
 
 // Export for use as module
 module.exports = LocalDashboardServer;
+module.exports.batteryLevelFromQuery = batteryLevelFromQuery;
 
 // Run if called directly
 if (require.main === module) {

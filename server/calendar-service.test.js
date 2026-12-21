@@ -345,6 +345,35 @@ async function main() {
         assertEquals(timedEv.start, '2026-12-25T01:00:00.000Z', 'timed start is unchanged');
     }
 
+    console.log('\nTest 14b: mapEvents turns any summary into a plain string title');
+    {
+        const service = makeService();
+        const start = new Date('2026-12-24T19:00:00-06:00');
+        const end = new Date('2026-12-24T20:00:00-06:00');
+        const titleOf = (extra) => service.mapEvents([{ type: 'VEVENT', start, end, datetype: 'date-time', ...extra }])[0].summary;
+        // node-ical gives { params, val } when the line has parameters (SUMMARY;LANGUAGE=en-US:Dentist).
+        assertEquals(titleOf({ summary: { params: { LANGUAGE: 'en-US' }, val: 'Dentist' } }), 'Dentist', 'summary with iCal parameters gives its val');
+        assertEquals(titleOf({ summary: { params: {}, val: '  Dentist  ' } }), 'Dentist', 'val is trimmed too');
+        assertEquals(titleOf({ summary: { params: {}, val: '   ' } }), 'Untitled', 'blank val becomes Untitled');
+        assertEquals(titleOf({ summary: '  Lunch  ' }), 'Lunch', 'string title is trimmed');
+        assertEquals(titleOf({ summary: 'Lunch' }), 'Lunch', 'plain string title is unchanged');
+        assertEquals(titleOf({ summary: { params: {}, val: 42 } }), 'Untitled', 'non-string val becomes Untitled');
+        assertEquals(titleOf({ summary: {} }), 'Untitled', 'empty object becomes Untitled');
+        assertEquals(titleOf({ summary: '' }), 'Untitled', 'empty string becomes Untitled');
+        assertEquals(titleOf({ summary: '   ' }), 'Untitled', 'blank string becomes Untitled');
+        assertEquals(titleOf({ summary: null }), 'Untitled', 'null becomes Untitled');
+        assertEquals(titleOf({ summary: 42 }), 'Untitled', 'number becomes Untitled');
+        assertEquals(titleOf({}), 'Untitled', 'missing summary becomes Untitled');
+
+        // End to end: the dashboard name is the plain string, not "[object Object]".
+        const events = service.mapEvents([
+            { type: 'VEVENT', summary: { params: { LANGUAGE: 'en-US' }, val: 'Dentist' }, start, end, datetype: 'date-time' }
+        ]);
+        const out = service.formatForDashboard({ events, _source: 'api', _timestamp: 1 }, new Date('2026-12-24T18:00:00Z'));
+        assertEquals(names(out.today).join('|'), 'Dentist', 'formatForDashboard name is the plain string title');
+        assertEquals(typeof out.today[0].name, 'string', 'name is a string');
+    }
+
     console.log('\nTest 15: fetchCalendarData maps what node-ical returns');
     {
         const ical = require('node-ical');

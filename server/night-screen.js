@@ -12,8 +12,22 @@
 
 const { localDateIso } = require('./local-date');
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_EVENTS = 4;
+
+/** "YYYY-MM-DD" plus `n` days. Pure calendar math; no time zone involved. */
+function addDaysIso(iso, n) {
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
+
+/**
+ * Noon UTC on a "YYYY-MM-DD" date. Format it with timeZone 'UTC' to get that
+ * calendar day's labels; at noon no zone offset can move it to another day.
+ */
+function isoNoonUtc(iso) {
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d, 12));
+}
 
 function localParts(date, timeZone) {
     const parts = new Intl.DateTimeFormat('en-US', {
@@ -62,13 +76,17 @@ function buildNightModel({ now = new Date(), timeZone, wakeHour = 7, safeLevel =
     // Drawn after midnight (a reboot at 2am): the "next day" is already today,
     // and the night belongs to yesterday's date.
     const afterMidnight = hour < wakeHour;
-    const evening = afterMidnight ? new Date(now.getTime() - DAY_MS) : now;
-    const nextDay = afterMidnight ? now : new Date(now.getTime() + DAY_MS);
+    // Step on the calendar date, not by adding 24h: the day Chicago springs
+    // forward is 23 hours long, so +24h from 11:30pm lands two days ahead.
+    const todayIso = localDateIso(now, timeZone);
+    const eveningIso = afterMidnight ? addDaysIso(todayIso, -1) : todayIso;
+    const nextIso = afterMidnight ? todayIso : addDaysIso(todayIso, 1);
+    const evening = isoNoonUtc(eveningIso);
+    const nextDay = isoNoonUtc(nextIso);
 
     const allEvents = (calendar && (afterMidnight ? calendar.today : calendar.tomorrow)) || [];
     const events = allEvents.length > MAX_EVENTS ? allEvents.slice(0, MAX_EVENTS - 1) : allEvents;
 
-    const nextIso = localDateIso(nextDay, timeZone);
     const day = weather && Array.isArray(weather.days)
         ? weather.days.find(d => d.isoDate === nextIso) || null
         : null;
@@ -81,9 +99,9 @@ function buildNightModel({ now = new Date(), timeZone, wakeHour = 7, safeLevel =
     else if (hasLevel && level <= safeLevel) batteryNote = 'charge tonight';
 
     return {
-        nightOf: dayLabel(evening, timeZone, { weekday: 'long', month: 'short', day: 'numeric' }),
+        nightOf: dayLabel(evening, 'UTC', { weekday: 'long', month: 'short', day: 'numeric' }),
         nextDayHeading: afterMidnight ? 'Today' : 'Tomorrow',
-        nextDayName: dayLabel(nextDay, timeZone, { weekday: 'long' }),
+        nextDayName: dayLabel(nextDay, 'UTC', { weekday: 'long' }),
         events: events.map(e => {
             const time = e.allDay ? 'All day' : (e.time || '');
             return { time, name: stripTrailingTime((e.name || '').trim(), time) };

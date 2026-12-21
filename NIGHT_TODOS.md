@@ -1,7 +1,7 @@
 - NIGHT_SHIFT.md:29,32 say CI has "no Pillow" and "nothing runs Python tests"; after spec 11 CI installs server/requirements.txt and runs `unittest discover -s server -p "test_*.py"`. Update those lines (night agent does not edit its own rules file).
-- server/pokemon-service.js:67-68 and server/pokemon-selector.js:398 use the same `date - new Date(y, 0, 0)` / 86400000 day-of-year as getDailyQuote did, so in Chicago summer (DST) the daily Pokemon flips at 01:00, not midnight (UTC unaffected). Fix: the `Date.UTC(y,m,d)` form now in render-utils.js getDailyQuote, ideally as one shared `dayOfYear(date)` helper (e.g. in local-date.js); changes which Pokemon shows for 00:00-00:59 only. Left alone in spec 35 (out of scope). See also the time-zone note in spec 27.
 - NIGHT_TODOS: `python3 -m unittest discover -s server -p "test_*.py"` errors locally with `No module named 'PIL'` (test_optimize_for_eink, test_trmnl_preview), before and after spec 30; CI installs requirements so it passes there.
 - server/todoist-service.js:213 a parse failure on a fresh API response is logged as "Todoist API failed" (same as a network error); cosmetic.
 - server/fitness-service.js, rss-service.js, todoist-service.js, transit-service.js: `tryParse` and the cache/expired-cache chain are copied four times; extract one shared helper.
-- server/calendar-service.js:68 unused local 'tomorrow' in mock data (lint warning); safe to delete.
-- server/calendar-service.js:67 `today` (and `now` feeding it) is unused in getMockCalendarData() after spec 34 removed `tomorrow`; 1 lint warning left. Delete both lines to reach zero.
+- server/render-utils.js:93 still has its own copy of the day-of-year formula; switch getDailyQuote to `dayOfYear` from local-date.js.
+- server/pokemon-selector.js:399 (seed in selectPokemon) has no 00:30-vs-noon regression test; only `_fallbackSelection` is covered.
+- server/dashboard-engine.js:1158: `temperature || '--°'` never falls back now that the weather service gives 'N/A' (truthy); check that 'N/A' fits the 100px header zone on a real render.

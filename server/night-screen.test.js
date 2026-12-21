@@ -102,6 +102,33 @@ m = buildNightModel({ now: TEN_PM, timeZone: TZ, calendar: many });
 assertEquals(m.events.length, 3, 'shows 3 when there are more than 4');
 assertEquals(m.moreEvents, 3, '+3 more');
 
+console.log('\nTest 5b: daylight saving edges (day is 23 or 25 hours long)');
+const dstWeather = {
+    days: ['2026-03-07', '2026-03-08', '2026-03-09'].map((isoDate, i) => (
+        { isoDate, highTemp: `${50 + i}°`, lowTemp: '30°', condition: 'Clear sky', sunrise: '6:00 AM' }))
+};
+const dst = iso => buildNightModel({ now: new Date(iso), timeZone: TZ, wakeHour: 7, weather: dstWeather });
+m = dst('2026-03-07T23:30:00-06:00');
+assertEquals(m.nextDayName, 'Sunday', 'evening before spring-forward: tomorrow is Sunday');
+assertEquals(m.nextDayHeading, 'Tomorrow', 'heading says Tomorrow');
+assertEquals(m.nightOf, 'Saturday, Mar 7', 'night of Saturday');
+assertEquals(m.weather && m.weather.high, '51°', 'weather is Sunday Mar 8, not Monday');
+m = dst('2026-03-08T03:30:00-05:00');
+assertEquals(m.nextDayName, 'Sunday', 'after midnight on spring-forward day: Sunday');
+assertEquals(m.nextDayHeading, 'Today', 'heading says Today');
+assertEquals(m.nightOf, 'Saturday, Mar 7', 'still the night of Saturday');
+assertEquals(m.weather && m.weather.high, '51°', 'weather is Sunday Mar 8');
+m = dst('2026-10-31T23:30:00-05:00');
+assertEquals(m.nextDayName, 'Sunday', 'evening before fall-back: tomorrow is Sunday');
+assertEquals(m.nightOf, 'Saturday, Oct 31', 'night of Saturday Oct 31');
+m = dst('2026-11-01T23:30:00-06:00');
+assertEquals(m.nextDayName, 'Monday', 'evening of fall-back day: tomorrow is Monday');
+assertEquals(m.nightOf, 'Sunday, Nov 1', 'night of Sunday Nov 1');
+m = dst('2026-11-02T01:30:00-06:00');
+assertEquals(m.nextDayHeading, 'Today', 'after midnight: Today');
+assertEquals(m.nextDayName, 'Monday', 'Monday');
+assertEquals(m.nightOf, 'Sunday, Nov 1', 'still the night of Sunday Nov 1');
+
 console.log('\nTest 6: weather forecast skips today by local date (UTC-date regression)');
 const ws = new WeatherService({ timezone: TZ, cacheDir: require('os').tmpdir() });
 const realNow = Date.now;

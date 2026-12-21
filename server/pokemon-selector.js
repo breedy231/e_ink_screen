@@ -13,6 +13,7 @@
 const fs = require('fs');
 const config = require('./config');
 const path = require('path');
+const { dayOfYear } = require('./local-date');
 
 class PokemonSelector {
     constructor(options = {}) {
@@ -395,8 +396,7 @@ class PokemonSelector {
         const topCandidates = scored.filter(p => p.score === topScore);
 
         // Use date-based seed to pick deterministically from top candidates
-        const dayOfYear = Math.floor((date - new Date(date.getFullYear(), 0, 0)) / 86400000);
-        const seed = date.getFullYear() * 1000 + dayOfYear;
+        const seed = date.getFullYear() * 1000 + dayOfYear(date);
         const rng = this._seededRandom(seed);
         const index = Math.floor(rng() * topCandidates.length);
         const selected = topCandidates[index];

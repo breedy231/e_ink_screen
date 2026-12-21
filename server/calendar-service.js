@@ -10,6 +10,18 @@ const config = require('./config');
  * Fetches calendar events with caching and error handling
  */
 
+/**
+ * Pure: a node-ical SUMMARY -> a plain, trimmed title string.
+ * node-ical returns { params, val } instead of a string when the iCal line
+ * carries parameters (SUMMARY;LANGUAGE=en-US:Dentist). Anything that is not a
+ * non-blank string, or an object holding one in `val`, is 'Untitled'.
+ */
+function summaryText(summary) {
+    const text = summary !== null && typeof summary === 'object' ? summary.val : summary;
+    if (typeof text !== 'string') return 'Untitled';
+    return text.trim() || 'Untitled';
+}
+
 class CalendarService {
     constructor(options = {}) {
         // Calendar URL is private (contains an auth token) — never hardcode it.
@@ -63,9 +75,6 @@ class CalendarService {
     }
 
     getMockCalendarData() {
-        const now = new Date();
-        const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-
         return {
             today: [
                 { time: '2:00 PM', name: 'Piano tuning - Marriot', allDay: false },
@@ -121,7 +130,7 @@ class CalendarService {
                     : new Date(start);
             }
             const event = {
-                summary: e.summary || 'Untitled',
+                summary: summaryText(e.summary),
                 start: start.toISOString(),
                 end: end.toISOString(),
                 allDay

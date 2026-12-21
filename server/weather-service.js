@@ -19,6 +19,26 @@ function formatClockTime(localIso) {
     return `${hour % 12 || 12}:${match[2]} ${hour < 12 ? 'AM' : 'PM'}`;
 }
 
+/** A finite number, or a non-blank numeric string as a number; else null. */
+function finiteOrNull(value) {
+    if (typeof value === 'string') {
+        if (value.trim() === '') return null;
+        value = Number(value);
+    }
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/** Math.round of a finite number (or numeric string); null when missing or bad. */
+function roundedOrNull(value) {
+    const n = finiteOrNull(value);
+    return n === null ? null : Math.round(n);
+}
+
+/** arr[i] when arr is an array, else undefined (a missing Open-Meteo series). */
+function at(arr, i) {
+    return Array.isArray(arr) ? arr[i] : undefined;
+}
+
 class WeatherService {
     constructor(options = {}) {
         this.latitude = options.latitude || config.LATITUDE;
@@ -285,12 +305,18 @@ class WeatherService {
         const current = weatherData.current;
         const currentWeatherInfo = this.getWeatherInfo(current.weather_code);
 
+        // A missing or non-numeric field reads "N/A" (as the error shape does),
+        // never "NaN°F" or "undefined%".
+        const temp = roundedOrNull(current.temperature_2m);
+        const humidity = finiteOrNull(current.relative_humidity_2m);
+        const wind = roundedOrNull(current.wind_speed_10m);
+
         const formatted = {
             current: {
-                temperature: `${Math.round(current.temperature_2m)}°F`,
+                temperature: temp === null ? 'N/A' : `${temp}°F`,
                 condition: currentWeatherInfo.description,
-                humidity: `${current.relative_humidity_2m}%`,
-                windSpeed: `${Math.round(current.wind_speed_10m)} mph`,
+                humidity: humidity === null ? 'N/A' : `${humidity}%`,
+                windSpeed: wind === null ? 'N/A' : `${wind} mph`,
                 icon: currentWeatherInfo.icon
             },
             forecast: [],
@@ -302,32 +328,40 @@ class WeatherService {
         // `days` keeps every day including today, keyed by local date, for
         // screens that need a specific day (the night screen's "tomorrow").
         formatted.days = [];
-        if (weatherData.daily && weatherData.daily.time) {
+        if (weatherData.daily && Array.isArray(weatherData.daily.time)) {
+            const daily = weatherData.daily;
             const today = localDateIso(now, this.timezone);
-            for (let i = 0; i < weatherData.daily.time.length; i++) {
-                const forecastWeatherInfo = this.getWeatherInfo(weatherData.daily.weather_code[i]);
-                const sunrise = weatherData.daily.sunrise && weatherData.daily.sunrise[i];
+            for (let i = 0; i < daily.time.length; i++) {
+                if (typeof daily.time[i] !== 'string') continue; // bad date: skip the day
+
+                // A missing code reads Unknown; a missing high/low reads '--°'.
+                const forecastWeatherInfo = this.getWeatherInfo(at(daily.weather_code, i));
+                const sunrise = at(daily.sunrise, i);
+                const high = roundedOrNull(at(daily.temperature_2m_max, i));
+                const low = roundedOrNull(at(daily.temperature_2m_min, i));
+                const highTemp = high === null ? '--°' : `${high}°`;
+                const lowTemp = low === null ? '--°' : `${low}°`;
 
                 formatted.days.push({
-                    isoDate: weatherData.daily.time[i],
+                    isoDate: daily.time[i],
                     condition: forecastWeatherInfo.description,
-                    highTemp: `${Math.round(weatherData.daily.temperature_2m_max[i])}°`,
-                    lowTemp: `${Math.round(weatherData.daily.temperature_2m_min[i])}°`,
+                    highTemp,
+                    lowTemp,
                     sunrise: sunrise ? formatClockTime(sunrise) : null
                 });
 
-                if (weatherData.daily.time[i] <= today) continue;
+                if (daily.time[i] <= today) continue;
                 if (formatted.forecast.length >= 3) continue;
 
                 formatted.forecast.push({
-                    date: new Date(weatherData.daily.time[i] + 'T12:00:00').toLocaleDateString('en-US', {
+                    date: new Date(daily.time[i] + 'T12:00:00').toLocaleDateString('en-US', {
                         weekday: 'short',
                         month: 'short',
                         day: 'numeric'
                     }),
                     condition: forecastWeatherInfo.description,
-                    highTemp: `${Math.round(weatherData.daily.temperature_2m_max[i])}°`,
-                    lowTemp: `${Math.round(weatherData.daily.temperature_2m_min[i])}°`,
+                    highTemp,
+                    lowTemp,
                     icon: forecastWeatherInfo.icon
                 });
             }
