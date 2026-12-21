@@ -9,6 +9,7 @@ const util = require('util');
 const execPromise = util.promisify(exec);
 const PokemonSelector = require('./pokemon-selector');
 const config = require('./config');
+const { dayOfYear } = require('./local-date');
 
 /**
  * Pokemon Sprite Service Module
@@ -64,11 +65,8 @@ class PokemonService {
      * Fallback: simple date-based selection (used if pokemon-data.json missing)
      */
     _fallbackSelection(date = new Date()) {
-        const dayOfYear = Math.floor(
-            (date - new Date(date.getFullYear(), 0, 0)) / 86400000
-        );
         const year = date.getFullYear();
-        const seed = year * 1000 + dayOfYear;
+        const seed = year * 1000 + dayOfYear(date);
         const pokemonId = (seed % this.maxPokemonId) + 1;
 
         return {

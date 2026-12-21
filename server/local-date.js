@@ -12,4 +12,18 @@ function localDateIso(date = new Date(), timeZone) {
     }).format(date);
 }
 
-module.exports = { localDateIso };
+/**
+ * 1-based day of the year of `date`'s local calendar fields.
+ *
+ * Subtracting two local-midnight Dates is an hour short while daylight saving
+ * time is on, so the number would be one too small from 00:00 to 00:59.
+ * Using the calendar fields through Date.UTC removes the zone from the math.
+ */
+function dayOfYear(date = new Date()) {
+    const y = date.getFullYear();
+    return Math.round(
+        (Date.UTC(y, date.getMonth(), date.getDate()) - Date.UTC(y, 0, 0)) / 86400000
+    );
+}
+
+module.exports = { localDateIso, dayOfYear };

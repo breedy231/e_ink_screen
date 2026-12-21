@@ -182,6 +182,12 @@ async function runTests() {
     const fallback = service._fallbackSelection(new Date('2025-11-12'));
     assert(fallback.id >= 1 && fallback.id <= 1025, `Fallback ID in valid range: ${fallback.id}`);
     assert(fallback.source === 'fallback', 'Fallback source is correct');
+    // Same local day, midnight vs noon: must not flip at 01:00 in summer time
+    assertEquals(
+        service._fallbackSelection(new Date(2026, 5, 10, 0, 30)).id,
+        service._fallbackSelection(new Date(2026, 5, 10, 12, 0)).id,
+        'Fallback Pokemon is the same at 00:30 and 12:00 on one local day'
+    );
     console.log();
 
     // Test 12: History stats
