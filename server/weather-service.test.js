@@ -225,6 +225,145 @@ async function runTests() {
         assertEquals(none.days[0].sunrise, null, 'no sunrise list at all is null');
     }
 
+    console.log('\nTest 11b: missing current fields read N/A, not NaN or undefined');
+    {
+        const { svc } = makeService('missing-current', boom);
+        const now = new Date('2026-12-13T07:00:00Z');
+        let out;
+        try {
+            out = svc.formatWeatherForDashboard({ current: { weather_code: 1 } }, now);
+        } catch (e) {
+            out = null;
+            assert(false, `no throw (${e.message})`);
+        }
+        if (out) {
+            assertEquals(out.current.temperature, 'N/A', 'missing temperature is N/A');
+            assertEquals(out.current.humidity, 'N/A', 'missing humidity is N/A');
+            assertEquals(out.current.windSpeed, 'N/A', 'missing wind is N/A');
+            assertEquals(out.current.condition, 'Mainly clear', 'condition still comes from the code');
+        }
+
+        const odd = svc.formatWeatherForDashboard({
+            current: { temperature_2m: null, relative_humidity_2m: 'x', wind_speed_10m: 7.6 }
+        }, now);
+        assertEquals(odd.current.temperature, 'N/A', 'null temperature is N/A');
+        assertEquals(odd.current.humidity, 'N/A', 'non-numeric humidity is N/A');
+        assertEquals(odd.current.windSpeed, '8 mph', 'a valid wind still rounds');
+
+        const strs = svc.formatWeatherForDashboard({
+            current: { temperature_2m: '72.4', relative_humidity_2m: '', wind_speed_10m: Infinity }
+        }, now);
+        assertEquals(strs.current.temperature, '72°F', 'a numeric string counts');
+        assertEquals(strs.current.humidity, 'N/A', 'an empty string is N/A');
+        assertEquals(strs.current.windSpeed, 'N/A', 'Infinity is N/A');
+
+        const blank = svc.formatWeatherForDashboard({
+            current: { temperature_2m: '  ', relative_humidity_2m: true, wind_speed_10m: [] }
+        }, now);
+        assertEquals(blank.current.temperature, 'N/A', 'a whitespace-only string is N/A, not 0');
+        assertEquals(blank.current.humidity, 'N/A', 'a boolean is N/A');
+        assertEquals(blank.current.windSpeed, 'N/A', 'an array is N/A');
+
+        const cold = svc.formatWeatherForDashboard({
+            current: { temperature_2m: 0, relative_humidity_2m: 0, wind_speed_10m: 0 }
+        }, now);
+        assertEquals(cold.current.temperature, '0°F', 'zero temperature is shown, not N/A');
+        assertEquals(cold.current.humidity, '0%', 'zero humidity is shown');
+        assertEquals(cold.current.windSpeed, '0 mph', 'zero wind is shown');
+        const below = svc.formatWeatherForDashboard({ current: { temperature_2m: -5.4 } }, now);
+        assertEquals(below.current.temperature, '-5°F', 'a below-zero temperature is shown');
+
+        const frac = svc.formatWeatherForDashboard({ current: { relative_humidity_2m: 65.4 } }, now);
+        assertEquals(frac.current.humidity, '65.4%', 'a valid humidity is not rounded (output unchanged)');
+    }
+
+    console.log('\nTest 11c: a daily block with no data arrays shows placeholders, not a throw');
+    {
+        const { svc } = makeService('missing-daily', boom);
+        const now = new Date('2026-12-13T07:00:00Z');
+        let out = null;
+        try {
+            out = svc.formatWeatherForDashboard({
+                current: { weather_code: 1 },
+                daily: { time: ['2026-12-14', '2026-12-15'] }
+            }, now);
+        } catch (e) {
+            assert(false, `no throw (${e.message})`);
+        }
+        if (out) {
+            assertEquals(out.forecast.length, 2, 'both days are in the forecast');
+            for (const [i, f] of out.forecast.entries()) {
+                assertEquals(f.highTemp, '--°', `forecast ${i} high is --°`);
+                assertEquals(f.lowTemp, '--°', `forecast ${i} low is --°`);
+                assertEquals(f.condition, 'Unknown', `forecast ${i} condition is Unknown`);
+                assertEquals(f.icon, 'unknown', `forecast ${i} icon is unknown`);
+            }
+            assertEquals(out.days.length, 2, 'days has both too');
+            assertEquals(out.days[0].highTemp, '--°', 'days high is --°');
+            assertEquals(out.days[0].lowTemp, '--°', 'days low is --°');
+            assertEquals(out.days[0].condition, 'Unknown', 'days condition is Unknown');
+        }
+    }
+
+    console.log('\nTest 11d: an array shorter than time only affects the missing days');
+    {
+        const { svc } = makeService('short-array', boom);
+        const out = svc.formatWeatherForDashboard({
+            current: { weather_code: 1 },
+            daily: {
+                time: ['2026-12-14', '2026-12-15'],
+                weather_code: [3, 3],
+                temperature_2m_max: [40.6],
+                temperature_2m_min: [30.4, 31.4]
+            }
+        }, new Date('2026-12-13T07:00:00Z'));
+        assertEquals(out.forecast[0].highTemp, '41°', 'the first day keeps its rounded high');
+        assertEquals(out.forecast[1].highTemp, '--°', 'the second day has no high');
+        assertEquals(out.forecast[1].lowTemp, '31°', 'but keeps its low');
+        assertEquals(out.days[1].highTemp, '--°', 'days agrees');
+    }
+
+    console.log('\nTest 11e: a day with a bad time entry is skipped');
+    {
+        const { svc } = makeService('bad-time', boom);
+        const out = svc.formatWeatherForDashboard({
+            current: { weather_code: 1 },
+            daily: {
+                time: ['2026-12-14', null, '2026-12-16'],
+                weather_code: [3, 3, 3],
+                temperature_2m_max: [40, 41, 42],
+                temperature_2m_min: [30, 31, 32]
+            }
+        }, new Date('2026-12-13T07:00:00Z'));
+        assertEquals(out.days.map((d) => d.isoDate).join(' | '), '2026-12-14 | 2026-12-16', 'days skips the null');
+        assertEquals(out.forecast.length, 2, 'forecast has the two good days');
+        assertEquals(out.forecast[1].highTemp, '42°', 'values stay with their own day');
+
+        for (const bad of ['2026-12-14', {}, 5]) {
+            const odd = svc.formatWeatherForDashboard({ current: { weather_code: 1 }, daily: { time: bad } }, new Date('2026-12-13T07:00:00Z'));
+            assertEquals(odd.days.length, 0, `a non-array time (${JSON.stringify(bad)}) gives no days`);
+            assertEquals(odd.forecast.length, 0, `and no forecast`);
+        }
+    }
+
+    console.log('\nTest 11f: a null daily high or low is a placeholder, not 0°');
+    {
+        const { svc } = makeService('null-high', boom);
+        const out = svc.formatWeatherForDashboard({
+            current: { weather_code: 1 },
+            daily: {
+                time: ['2026-12-14'],
+                weather_code: [3],
+                temperature_2m_max: [null],
+                temperature_2m_min: [0],
+                sunrise: 'not-an-array'
+            }
+        }, new Date('2026-12-13T07:00:00Z'));
+        assertEquals(out.forecast[0].highTemp, '--°', 'a null high is --°');
+        assertEquals(out.forecast[0].lowTemp, '0°', 'a real zero low is shown');
+        assertEquals(out.days[0].sunrise, null, 'a non-array sunrise is null');
+    }
+
     console.log('\nTest 12: constructing the service creates no folder');
     {
         const root = tempDir('lazy');

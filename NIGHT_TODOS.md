@@ -4,3 +4,4 @@
 - server/fitness-service.js, rss-service.js, todoist-service.js, transit-service.js: `tryParse` and the cache/expired-cache chain are copied four times; extract one shared helper.
 - server/render-utils.js:93 still has its own copy of the day-of-year formula; switch getDailyQuote to `dayOfYear` from local-date.js.
 - server/pokemon-selector.js:399 (seed in selectPokemon) has no 00:30-vs-noon regression test; only `_fallbackSelection` is covered.
+- server/dashboard-engine.js:1158: `temperature || '--°'` never falls back now that the weather service gives 'N/A' (truthy); check that 'N/A' fits the 100px header zone on a real render.
