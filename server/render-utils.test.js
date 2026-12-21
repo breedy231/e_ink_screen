@@ -146,6 +146,30 @@ try {
     assertEquals(getDailyQuote(noon, writeQuotes('bad.json', 'not json')), PLACEHOLDER, 'not json');
     assertEquals(getDailyQuote(noon, path.join(tmpDir, 'missing.json')), PLACEHOLDER, 'missing file');
 
+    console.log('\nTest 6b: unusable entries inside the list are skipped');
+    const mixed = writeQuotes('mixed.json', JSON.stringify([
+        null, 5, 'x', {}, { text: '' }, { text: '   ' }, { text: 'Good', author: 'A' }
+    ]));
+    // Seven entries, one usable: without the filter, some of these days land on a bad entry.
+    for (const day of [1, 2, 3, 4, 5, 6, 7, 8]) {
+        assertEquals(
+            getDailyQuote(new Date(2026, 5, day, 12, 0), mixed),
+            { text: 'Good', author: 'A', source: '' },
+            `June ${day}: only the usable entry is ever picked`
+        );
+    }
+    assertEquals(getDailyQuote(noon, writeQuotes('allbad.json', '[null, {}]')), PLACEHOLDER, 'no usable entry gives the placeholder');
+    assertEquals(
+        getDailyQuote(noon, writeQuotes('badauthor.json', JSON.stringify([{ text: 'T', author: 7 }]))),
+        { text: 'T', author: '', source: '' },
+        'non-string author becomes an empty string'
+    );
+    assertEquals(
+        getDailyQuote(noon, writeQuotes('arr.json', JSON.stringify([['x'], { text: 'T', author: '', source: 3 }]))),
+        { text: 'T', author: '', source: '' },
+        'an array entry is skipped; non-string source becomes an empty string'
+    );
+
     console.log('\nTest 7: the real quotes.json');
     const real = getDailyQuote(new Date(2026, 5, 10, 12, 0));
     check(real && typeof real.text === 'string' && real.text.length > 0, 'returns an object with non-empty text');

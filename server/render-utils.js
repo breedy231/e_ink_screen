@@ -84,7 +84,8 @@ function getDailyQuote(now = new Date(), quotesPath = path.join(__dirname, 'quot
         return placeholderQuote();
     }
     // Parsed but unusable (empty, or not a list): same placeholder, so the
-    // Quote component never reads `.text` of undefined.
+    // Quote component never reads `.text` of undefined. Entries inside the
+    // list that are unusable are skipped below for the same reason.
     if (!Array.isArray(quotes) || quotes.length === 0) return placeholderQuote();
     // Calendar fields only: subtracting local-midnight Dates is an hour off
     // between the March and November clock changes, so the quote would
@@ -92,7 +93,16 @@ function getDailyQuote(now = new Date(), quotesPath = path.join(__dirname, 'quot
     const dayOfYear = Math.round(
         (Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.UTC(now.getFullYear(), 0, 0)) / 86400000
     );
-    return quotes[dayOfYear % quotes.length];
+    const usable = quotes.filter(
+        (q) => q !== null && typeof q === 'object' && !Array.isArray(q) && typeof q.text === 'string' && q.text.trim() !== ''
+    );
+    if (usable.length === 0) return placeholderQuote();
+    const entry = usable[dayOfYear % usable.length];
+    return {
+        ...entry,
+        author: typeof entry.author === 'string' ? entry.author : '',
+        source: typeof entry.source === 'string' ? entry.source : ''
+    };
 }
 
 /**
