@@ -473,6 +473,38 @@ async function main() {
         assertEquals(calls, 3, 'after the cache TTL (60s) a new render happens');
     }
 
+    console.log('\nTest 6b: ?battery= is cleaned before it reaches the screen');
+    {
+        const { batteryLevelFromQuery } = LocalDashboardServer;
+        assertEquals(typeof batteryLevelFromQuery, 'function', 'batteryLevelFromQuery is exported as a property');
+        const expected = [
+            ['78', '78'], ['078', '78'], ['0', '0'], ['100', '100'],
+            ['N/A', null], ['101', null], ['-5', null], ['7.5', null],
+            ['50%', null], [' 50', null], ['', null], [null, null],
+        ];
+        for (const [raw, want] of expected) {
+            assertEquals(batteryLevelFromQuery(raw), want, `batteryLevelFromQuery(${JSON.stringify(raw)})`);
+        }
+
+        // A fresh server per request, so the render cache cannot answer instead.
+        const statsFor = async (url) => {
+            now = BASE;
+            config.TRMNL_MODE = 'off';
+            const s = makeServer();
+            let seen;
+            s.generateDashboardBuffer = async (layout, deviceStats) => { seen = deviceStats; return Buffer.from('png'); };
+            const res = await get(s, url);
+            check(res.statusCode === 200, `${url} answers 200`, res.statusCode);
+            return seen;
+        };
+        const good = await statsFor('/dashboard?battery=078&charging=1');
+        assertEquals(good && good.battery.level, '78', 'battery=078 reaches the renderer as "78"');
+        assertEquals(good && good.charging, true, 'charging flag is untouched');
+        assertEquals(await statsFor('/dashboard?battery=N/A'), null, 'battery=N/A: no deviceStats');
+        assertEquals(await statsFor('/dashboard?battery=101'), null, 'battery=101: no deviceStats');
+        assertEquals(await statsFor('/dashboard'), null, 'no battery param: no deviceStats');
+    }
+
     console.log('\nTest 7: /dashboard render failure');
     {
         now = BASE;
