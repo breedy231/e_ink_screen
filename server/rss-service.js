@@ -69,6 +69,10 @@ class RssService {
         return JSON.parse(raw);
     }
 
+    /**
+     * Resolves with the raw digest, null when no URL is configured, and
+     * rejects on a non-200, bad JSON, or a body without a `themes` array.
+     */
     fetchDigest() {
         if (!this.digestUrl) return Promise.resolve(null);
         return new Promise((resolve, reject) => {
@@ -81,11 +85,21 @@ class RssService {
                 let data = '';
                 res.on('data', (chunk) => { data += chunk; });
                 res.on('end', () => {
+                    let body;
                     try {
-                        resolve(JSON.parse(data));
+                        body = JSON.parse(data);
                     } catch (error) {
                         reject(new Error(`Failed to parse RSS digest: ${error.message}`));
+                        return;
                     }
+                    // A 200 without a themes array (`{}`, an error object, `null`) is a
+                    // failed fetch, so the chain falls back to the cache instead of
+                    // overwriting it. `{ themes: [] }` is a real empty digest: valid.
+                    if (body === null || typeof body !== 'object' || !Array.isArray(body.themes)) {
+                        reject(new Error('RSS digest has no themes array'));
+                        return;
+                    }
+                    resolve(body);
                 });
             });
             req.on('timeout', () => req.destroy(new Error('RSS digest request timed out')));

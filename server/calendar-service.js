@@ -22,6 +22,10 @@ function summaryText(summary) {
     return text.trim() || 'Untitled';
 }
 
+// Per repeating event, per expansion window (8 days): hourly is 192, every 30
+// minutes is 384. Anything denser is not a calendar entry anyone reads.
+const MAX_INSTANCES_PER_EVENT = 500;
+
 class CalendarService {
     constructor(options = {}) {
         // Calendar URL is private (contains an auth token) — never hardcode it.
@@ -96,14 +100,91 @@ class CalendarService {
     /**
      * Fetch raw calendar data from iCal URL
      */
-    async fetchCalendarData() {
+    async fetchCalendarData(now = new Date()) {
         const data = await ical.async.fromURL(this.calendarUrl);
         const events = Object.values(data).filter(e => e.type === 'VEVENT');
+        // Expand timed repeats over today..today+8 (see expansionWindow).
+        const { windowStart, windowEnd } = this.expansionWindow(now);
         return {
-            events: this.mapEvents(events),
+            events: this.mapEvents(this.expandRecurring(events, windowStart, windowEnd)),
             _source: 'api',
             _timestamp: Date.now()
         };
+    }
+
+    /**
+     * Pure: the span repeats are expanded over: the start of today (Chicago)
+     * through the start of today+8. The tile shows today..today+6; the extra
+     * day keeps the 15-minute cache from running short at a day edge.
+     */
+    expansionWindow(now) {
+        const todayKey = this.dateKeyInTimezone(now);
+        return {
+            windowStart: new Date(this.zonedMidnightMs(todayKey)),
+            windowEnd: new Date(this.zonedMidnightMs(this.addDaysToKey(todayKey, 8)))
+        };
+    }
+
+    /**
+     * Pure: replace each timed repeating VEVENT by one single-instance
+     * VEVENT-like object per occurrence that starts in [windowStart, windowEnd).
+     *
+     * Uses node-ical's own expandRecurringEvent, which walks the RRULE in the
+     * event's DTSTART zone (so 9:00 AM Chicago stays 9:00 AM across a DST
+     * change), drops EXDATE dates, applies RECURRENCE-ID overrides (an edited
+     * instance replaces the generated one, may move to another day, and an
+     * override that matches no generated occurrence still counts) and keeps
+     * the master's duration.
+     *
+     * - Events without an RRULE pass through as the same object, in or out of
+     *   the window.
+     * - All-day (datetype 'date') repeating events pass through untouched:
+     *   they are expanded by a separate step (spec 51).
+     * - A rule that cannot be expanded (runaway rule, broken data), or that
+     *   yields more than MAX_INSTANCES_PER_EVENT instances in the window (an
+     *   every-5-minutes rule would flood the tile and the cache), is logged
+     *   and the master is kept as it is, so one bad event never drops the rest.
+     *   An instance still in progress at windowStart is not included (only
+     *   instances that START in the window are), unlike a non-repeating event.
+     *
+     * Known limits: a repeat whose DTSTART has no TZID and no Z (floating time)
+     * is walked in the process zone, as a single floating event already is
+     * (the Pi runs in America/Chicago). The only side effect is the
+     * console.warn on the fallbacks above.
+     *
+     * windowEnd is exclusive. The library treats `to` as inclusive and, when
+     * `to` is local midnight in the PROCESS zone, widens it to the end of that
+     * day, which would make the result depend on the machine's TZ; stepping
+     * back 1 ms avoids that in every zone.
+     */
+    expandRecurring(vevents, windowStart, windowEnd) {
+        const from = new Date(windowStart.getTime());
+        const to = new Date(windowEnd.getTime() - 1);
+        const out = [];
+        for (const e of vevents) {
+            if (!e.rrule || e.datetype === 'date') {
+                out.push(e);
+                continue;
+            }
+            try {
+                const instances = ical.expandRecurringEvent(e, { from, to });
+                if (instances.length > MAX_INSTANCES_PER_EVENT) {
+                    throw new Error(`${instances.length} instances in the window (limit ${MAX_INSTANCES_PER_EVENT})`);
+                }
+                for (const inst of instances) {
+                    // Drop the repeat data, keep the rest (uid, datetype, ...).
+                    const instance = { ...e, summary: inst.summary, start: inst.start, end: inst.end };
+                    delete instance.rrule;
+                    delete instance.exdate;
+                    delete instance.recurrences;
+                    out.push(instance);
+                }
+            } catch (error) {
+                console.warn(`Calendar: could not expand repeating event "${summaryText(e.summary)}": ${error.message}`);
+                out.push(e);
+            }
+        }
+        return out;
     }
 
     /**

@@ -513,6 +513,170 @@ async function main() {
         assertEquals(withEnd.endDate, '2026-12-28', 'an event with an end is unchanged');
     }
 
+    // ---- Spec 50: timed repeating events -------------------------------------
+    {
+        const ical = require('node-ical');
+        const service = makeService();
+        const chicagoFmt = new Intl.DateTimeFormat('en-CA', {
+            timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
+        });
+        // "2027-03-02 09:00" as seen on a Chicago wall clock.
+        const wall = (d) => chicagoFmt.format(d).replace(',', '');
+        const veventsOf = (...bodies) => {
+            const text = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//test//EN', ...bodies, 'END:VCALENDAR'].join('\r\n');
+            return Object.values(ical.sync.parseICS(text)).filter((e) => e.type === 'VEVENT');
+        };
+        const vevent = (uid, lines) => ['BEGIN:VEVENT', `UID:${uid}`, 'DTSTAMP:20260101T000000Z', ...lines, 'END:VEVENT'].join('\r\n');
+        const chi = (stamp) => `;TZID=America/Chicago:${stamp}`;
+        // Window = today (startKey) through the start of today+8, like fetchCalendarData builds it.
+        const expand = (vevents, startKey) => {
+            const { windowStart, windowEnd } = service.expansionWindow(new Date(service.zonedMidnightMs(startKey) + 3600 * 1000));
+            return service.expandRecurring(vevents, windowStart, windowEnd);
+        };
+        const walls = (list) => list.map((e) => wall(e.start)).sort();
+
+        // Weekly class: 9:00-10:30 AM Chicago on Tuesdays, started the week before the window.
+        const weeklyClass = (extra = []) => vevent('class@test', [
+            `DTSTART${chi('20270223T090000')}`, `DTEND${chi('20270223T103000')}`,
+            'RRULE:FREQ=WEEKLY;BYDAY=TU', 'SUMMARY:Pottery class', ...extra
+        ]);
+
+        console.log('\nSpec 50 case 1: weekly timed repeat expands to the Tuesdays in the window');
+        {
+            const out = expand(veventsOf(weeklyClass()), '2027-03-02'); // Tue Mar 2 .. Tue Mar 9 inclusive
+            assertEquals(walls(out).join('|'), '2027-03-02 09:00|2027-03-09 09:00', 'exactly the two Tuesdays, both 9:00 AM Chicago');
+            check(out.every((e) => e.end - e.start === 90 * 60 * 1000), 'each instance keeps the 90 minute duration');
+            check(out.every((e) => e.type === 'VEVENT' && e.datetype === 'date-time'), 'instances are timed VEVENT-like objects');
+            check(out.every((e) => !('rrule' in e) && !('exdate' in e) && !('recurrences' in e)), 'instances carry no repeat data');
+            assertEquals(out[0].summary, 'Pottery class', 'summary comes from the master');
+            const mapped = service.mapEvents(out);
+            assertEquals(mapped.map((e) => e.allDay).join(','), 'false,false', 'mapEvents keeps them timed');
+        }
+
+        console.log('\nSpec 50 case 2: COUNT-limited daily event that began before the window');
+        {
+            const ics = vevent('daily@test', [`DTSTART${chi('20270228T180000')}`, `DTEND${chi('20270228T190000')}`, 'RRULE:FREQ=DAILY;COUNT=3', 'SUMMARY:Medication']);
+            assertEquals(walls(expand(veventsOf(ics), '2027-03-02')).join('|'), '2027-03-02 18:00', 'only the occurrence inside the window (Feb 28 and Mar 1 are before it)');
+            // COUNT=3 starting inside the window: nothing past the count.
+            const ics2 = vevent('daily2@test', [`DTSTART${chi('20270303T180000')}`, `DTEND${chi('20270303T190000')}`, 'RRULE:FREQ=DAILY;COUNT=3', 'SUMMARY:Medication']);
+            assertEquals(walls(expand(veventsOf(ics2), '2027-03-02')).join('|'), '2027-03-03 18:00|2027-03-04 18:00|2027-03-05 18:00', 'exactly COUNT occurrences, no more');
+        }
+
+        console.log('\nSpec 50 case 3: EXDATE removes one occurrence');
+        {
+            const out = expand(veventsOf(weeklyClass([`EXDATE${chi('20270309T090000')}`])), '2027-03-02');
+            assertEquals(walls(out).join('|'), '2027-03-02 09:00', 'Mar 9 is missing, Mar 2 is kept');
+        }
+
+        console.log('\nSpec 50 case 4: RECURRENCE-ID overrides');
+        {
+            const override = (recId, start, end, summary) => vevent('class@test', [
+                `RECURRENCE-ID${chi(recId)}`, `DTSTART${chi(start)}`, `DTEND${chi(end)}`, `SUMMARY:${summary}`
+            ]);
+            // Moved 2 hours later and renamed, same day.
+            let out = expand(veventsOf(weeklyClass(), override('20270309T090000', '20270309T110000', '20270309T123000', 'Pottery (late start)')), '2027-03-02');
+            assertEquals(walls(out).join('|'), '2027-03-02 09:00|2027-03-09 11:00', 'the override replaces the 9:00 AM Mar 9 instance, no duplicate');
+            const moved = out.find((e) => wall(e.start) === '2027-03-09 11:00');
+            assertEquals(moved.summary, 'Pottery (late start)', 'override summary is used');
+            assertEquals(moved.end - moved.start, 90 * 60 * 1000, 'override keeps its own duration');
+            assertEquals(out.find((e) => wall(e.start) === '2027-03-02 09:00').summary, 'Pottery class', 'other instances keep the master summary');
+
+            // Moved to another day inside the window: Mar 9 -> Thu Mar 4.
+            out = expand(veventsOf(weeklyClass(), override('20270309T090000', '20270304T140000', '20270304T153000', 'Pottery (moved)')), '2027-03-02');
+            assertEquals(walls(out).join('|'), '2027-03-02 09:00|2027-03-04 14:00', 'appears on the new day only');
+
+            // Moved out of the window: the old slot does not come back.
+            out = expand(veventsOf(weeklyClass(), override('20270309T090000', '20270316T090000', '20270316T103000', 'Pottery (next week)')), '2027-03-02');
+            assertEquals(walls(out).join('|'), '2027-03-02 09:00', 'an override moved outside the window is not shown');
+
+            // An occurrence outside the window moved into it.
+            out = expand(veventsOf(weeklyClass(), override('20270316T090000', '20270305T100000', '20270305T113000', 'Pottery (early)')), '2027-03-02');
+            assertEquals(walls(out).join('|'), '2027-03-02 09:00|2027-03-05 10:00|2027-03-09 09:00', 'an override from a later week that now lands in the window is included');
+
+            // RECURRENCE-ID that matches no generated occurrence (a Wednesday).
+            out = expand(veventsOf(weeklyClass(), override('20270303T090000', '20270305T160000', '20270305T170000', 'Orphan edit')), '2027-03-02');
+            assertEquals(walls(out).join('|'), '2027-03-02 09:00|2027-03-05 16:00|2027-03-09 09:00', 'an orphan override is included when its own start is in the window');
+        }
+
+        console.log('\nSpec 50 case 5: wall-clock time holds across DST changes');
+        {
+            const springOut = expand(veventsOf(weeklyClass()), '2027-03-09'); // Tue Mar 9 .. Tue Mar 16 around Sun Mar 14
+            assertEquals(walls(springOut).join('|'), '2027-03-09 09:00|2027-03-16 09:00', 'spring forward: both Tuesdays are 9:00 AM Chicago');
+            assertEquals(springOut.map((e) => e.start.toISOString().slice(11, 16)).sort().join('|'), '14:00|15:00', 'the UTC offset changes from -06:00 to -05:00');
+            const fallOut = expand(veventsOf(weeklyClass()), '2027-11-02'); // Tue Nov 2 .. Tue Nov 9 around Sun Nov 7
+            assertEquals(walls(fallOut).join('|'), '2027-11-02 09:00|2027-11-09 09:00', 'fall back: both Tuesdays are 9:00 AM Chicago');
+            assertEquals(fallOut.map((e) => e.start.toISOString().slice(11, 16)).sort().join('|'), '14:00|15:00', 'the UTC offset changes from -05:00 to -06:00');
+            check(springOut.concat(fallOut).every((e) => e.end - e.start === 90 * 60 * 1000), 'duration is 90 minutes on both sides of a change');
+        }
+
+        console.log('\nSpec 50 case 6: events that are not timed repeats pass through unchanged');
+        {
+            const [single, allDayRepeat] = veventsOf(
+                vevent('one@test', [`DTSTART${chi('20260105T090000')}`, `DTEND${chi('20260105T100000')}`, 'SUMMARY:Long ago']),
+                vevent('birthday@test', ['DTSTART;VALUE=DATE:20270302', 'DTEND;VALUE=DATE:20270303', 'RRULE:FREQ=YEARLY', 'SUMMARY:Birthday'])
+            );
+            check(single !== undefined && allDayRepeat !== undefined, 'fixtures parsed');
+            const out = expand([single, allDayRepeat], '2027-03-02');
+            assertEquals(out.length, 2, 'both kept');
+            check(out[0] === single, 'a non-repeating event is the same object, even outside the window');
+            check(out[1] === allDayRepeat, 'an all-day repeating event is left exactly as it was (spec 51)');
+        }
+
+        console.log('\nSpec 50 case 7: a repeat rule that cannot be expanded does not break the rest');
+        {
+            const runaway = vevent('runaway@test', [`DTSTART${chi('20270301T090000')}`, `DTEND${chi('20270301T090001')}`, 'RRULE:FREQ=SECONDLY', 'SUMMARY:Runaway']);
+            const vevents = veventsOf(runaway, weeklyClass());
+            const out = await quietly(() => expand(vevents, '2027-03-02'));
+            check(out.some((e) => e.summary === 'Pottery class'), 'the other event is still expanded');
+            check(Array.isArray(out), 'no throw');
+            check(out.some((e) => e.uid === 'runaway@test'), 'the failed master is kept as it was');
+            check(out.length < 10, 'a runaway rule does not flood the list', out.length);
+
+            // A rule that expands fine but is far too dense for a wall tile (2304 in 8 days).
+            const dense = vevent('dense@test', [`DTSTART${chi('20270301T090000')}`, `DTEND${chi('20270301T090500')}`, 'RRULE:FREQ=MINUTELY;INTERVAL=5', 'SUMMARY:Dense']);
+            const denseOut = await quietly(() => expand(veventsOf(dense), '2027-03-02'));
+            assertEquals(denseOut.length, 1, 'a rule over the per-event limit falls back to the master only');
+            check(denseOut[0].uid === 'dense@test' && 'rrule' in denseOut[0], 'and that master is unchanged');
+            // An hourly rule is under the limit and expands fully (8 days x 24).
+            const hourly = vevent('hourly@test', [`DTSTART${chi('20270301T000000')}`, `DTEND${chi('20270301T003000')}`, 'RRULE:FREQ=HOURLY', 'SUMMARY:Chime']);
+            assertEquals(expand(veventsOf(hourly), '2027-03-02').length, 192, 'an hourly rule is expanded in full');
+        }
+
+        console.log('\nSpec 50 case 8: fetchCalendarData expands repeats; formatForDashboard buckets them');
+        {
+            const now = new Date('2027-03-02T12:00:00Z'); // Tue Mar 2, 6:00 AM Chicago
+            const text = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//test//EN',
+                vevent('class@test', [
+                    `DTSTART${chi('20270223T090000')}`, `DTEND${chi('20270223T103000')}`,
+                    'RRULE:FREQ=WEEKLY;BYDAY=TU,WE,FR', 'SUMMARY:Pottery class'
+                ]),
+                vevent('once@test', [`DTSTART${chi('20270303T200000')}`, `DTEND${chi('20270303T210000')}`, 'SUMMARY:Concert']),
+                'END:VCALENDAR'].join('\r\n');
+            const realFromURL = ical.async.fromURL;
+            ical.async.fromURL = async () => ical.sync.parseICS(text);
+            try {
+                const svc = makeService();
+                const data = await svc.fetchCalendarData(now);
+                assertEquals(data._source, 'api', 'source is api');
+                assertEquals(typeof data._timestamp, 'number', 'cache shape keeps _timestamp');
+                const classes = data.events.filter((e) => e.summary === 'Pottery class');
+                assertEquals(classes.map((e) => wall(new Date(e.start))).sort().join('|'),
+                    '2027-03-02 09:00|2027-03-03 09:00|2027-03-05 09:00|2027-03-09 09:00',
+                    'cache holds the instances inside today..today+8 (Wed Mar 10 is past the window)');
+                check(data.events.some((e) => e.summary === 'Concert'), 'the single event is still there');
+                check(data.events.every((e) => typeof e.start === 'string' && typeof e.end === 'string' && e.allDay === false),
+                    'every stored event has the old cache shape');
+
+                const out = svc.formatForDashboard(data, now);
+                assertEquals(out.today.map((e) => `${e.name}@${e.time}`).join('|'), 'Pottery class@9:00 AM', 'today shows the Tuesday instance');
+                assertEquals(out.tomorrow.map((e) => `${e.name}@${e.time}`).join('|'), 'Pottery class@9:00 AM|Concert@8:00 PM', 'tomorrow shows the Wednesday instance and the one-off, in time order');
+                assertEquals(out.upcoming.map((e) => `${e.name}@${e.time} ${e.timeSuffix}`).join('|'), 'Pottery class@Fri, Mar 5 9:00 AM', 'upcoming shows Friday only (Mar 9 is past the 7-day tile)');
+            } finally {
+                ical.async.fromURL = realFromURL;
+            }
+        }
+    }
+
 }
 
 main().then(() => {

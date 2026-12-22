@@ -14,7 +14,8 @@ const config = require('./config');
  * /recovery-summary (per-muscle recoveryPct), /health-snapshots (latest
  * bodyWeightKg — rows can lag by months, so the date ships with the
  * number). Same cache + fallback chain as transit-service.js; no API key
- * configured means fixtures.
+ * configured means fixtures. A 200 reply missing its expected field counts
+ * as a failed fetch, so the cache is kept.
  */
 
 /**
@@ -26,6 +27,13 @@ function positiveFiniteNumber(v) {
     if (typeof v !== 'number' && typeof v !== 'string') return null;
     const n = Number(v);
     return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** Throw unless body is a non-null, non-array object. */
+function requireObject(body, endpoint) {
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+        throw new Error(`FitLocal ${endpoint} returned an unexpected body`);
+    }
 }
 
 class FitnessService {
@@ -115,6 +123,14 @@ class FitnessService {
             this.httpGetJson('/recovery-summary'),
             this.httpGetJson('/health-snapshots')
         ]);
+        // A 200 whose body lacks the expected field (or has it in the wrong shape) is a failed fetch: throwing
+        // here sends getFitnessData() to the cache, so a good cache is never
+        // overwritten. A real empty answer (`muscles: []`) still passes.
+        requireObject(nutrition, '/goals/daily-nutrition');
+        requireObject(recovery, '/recovery-summary');
+        if (!Array.isArray(recovery.muscles)) {
+            throw new Error('FitLocal /recovery-summary returned no muscles array');
+        }
         // Keep only what we render — /health-snapshots is ~350 rows and
         // this raw blob gets cached to disk.
         const weighted = (Array.isArray(snapshots) ? snapshots : [])
