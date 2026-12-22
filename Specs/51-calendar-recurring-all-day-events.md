@@ -29,6 +29,10 @@ or after.
   - Window test: an occurrence is in if its date range overlaps today
     through today+8 (Chicago dates); an occurrence that began before today but
     is still running today is in.
+    Checked 2026-12-22: node-ical's `expandRecurringEvent` returns only
+    instances that START inside `from..to`. So for these events move `from`
+    back by the event's length in days, then drop instances that ended before
+    today.
   - Check how the installed node-ical/rrule-temporal treats a DATE-valued
     DTSTART (floating date vs UTC midnight). If an occurrence comes back as
     UTC midnight, convert using its UTC date fields, not the local ones. The
