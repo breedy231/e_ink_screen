@@ -109,10 +109,20 @@ class TodoistService {
             this.httpGetJson(`/tasks/filter?query=${query}&limit=100`),
             this.httpGetJson('/projects?limit=200')
         ]);
+        // A 200 without a results array is a failed fetch, not "nothing due":
+        // throwing sends getTodoistData() to the cache instead of overwriting it.
+        // A real empty answer ({ results: [] }) is still valid.
         return {
-            tasks: tasksResp && Array.isArray(tasksResp.results) ? tasksResp.results : [],
-            projects: projectsResp && Array.isArray(projectsResp.results) ? projectsResp.results : []
+            tasks: this.requireResults(tasksResp, '/tasks/filter'),
+            projects: this.requireResults(projectsResp, '/projects')
         };
+    }
+
+    requireResults(body, endpoint) {
+        if (!body || typeof body !== 'object' || !Array.isArray(body.results)) {
+            throw new Error(`Todoist ${endpoint} returned no results array`);
+        }
+        return body.results;
     }
 
     /**

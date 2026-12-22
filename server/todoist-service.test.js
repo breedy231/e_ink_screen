@@ -130,15 +130,80 @@ async function runTests() {
         assert(ok && ok.isOverdue === true, `${label}: normal task still parsed (overdue)`);
     }
 
-    console.log('\nfetchTasksAndProjects shape guard:');
+    console.log('\nfetchTasksAndProjects rejects bad 200 bodies:');
     const odd = new TodoistService({ apiToken: 'test-token', cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'todoist-test-')) });
-    odd.httpGetJson = async () => ({ results: { error: 'nope' } });
-    const oddResult = await odd.fetchTasksAndProjects();
-    assert(Array.isArray(oddResult.tasks) && oddResult.tasks.length === 0, 'non-array tasks results -> []');
-    assert(Array.isArray(oddResult.projects) && oddResult.projects.length === 0, 'non-array projects results -> []');
     odd.httpGetJson = async () => ({ results: [{ id: '1' }] });
     const goodResult = await odd.fetchTasksAndProjects();
     assert(goodResult.tasks.length === 1 && goodResult.projects.length === 1, 'array results pass through');
+    odd.httpGetJson = async () => ({ results: [] });
+    const emptyResult = await odd.fetchTasksAndProjects();
+    assert(emptyResult.tasks.length === 0 && emptyResult.projects.length === 0, 'real empty answer (results: []) is valid, no throw');
+
+    const rejects = async (svc, expectedText) => {
+        try {
+            await svc.fetchTasksAndProjects();
+            return false;
+        } catch (error) {
+            return error.message.includes(expectedText);
+        }
+    };
+    const BAD_BODIES = [
+        ['{ error }', { error: 'x' }],
+        ['{}', {}],
+        ['null', null],
+        ['[]', []],
+        ['a string', 'oops'],
+        ['results not an array', { results: { error: 'nope' } }]
+    ];
+    for (const [label, body] of BAD_BODIES) {
+        odd.httpGetJson = async (urlPath) => (urlPath.startsWith('/tasks/filter') ? body : { results: [] });
+        assert(await rejects(odd, 'Todoist /tasks/filter returned no results array'), `tasks body ${label} -> rejects naming /tasks/filter`);
+        odd.httpGetJson = async (urlPath) => (urlPath.startsWith('/projects') ? body : { results: [] });
+        assert(await rejects(odd, 'Todoist /projects returned no results array'), `projects body ${label} -> rejects naming /projects`);
+    }
+
+    console.log('\nBad 200 body falls back via getTodoistData:');
+    {
+        const mk = () => {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'todoist-test-'));
+            return { svc: new TodoistService({ apiToken: 'test-token', cacheDir: dir }), file: path.join(dir, 'todoist_cache.json') };
+        };
+        const GOOD_RAW = {
+            tasks: [{ content: 'good-home', project_id: 'h', priority: 1, due: { date: '2026-09-10' } },
+                    { content: 'good-work', project_id: 'w', priority: 1, due: { date: '2026-09-10' } }],
+            projects: [{ id: 'h', name: 'Home' }, { id: 'w', name: 'Work' }]
+        };
+        const warn = console.warn;
+        console.warn = () => {};
+        try {
+            // Both endpoints answer { results: [] }: valid "nothing due", cached
+            let t = mk();
+            t.svc.httpGetJson = async () => ({ results: [] });
+            let r = await t.svc.getTodoistData();
+            assert(r.source === 'api' && r.tasks.length === 0, 'results: [] -> source api, zero tasks');
+            assert(fs.existsSync(t.file) && JSON.stringify(JSON.parse(fs.readFileSync(t.file, 'utf8'))) === JSON.stringify({ tasks: [], projects: [] }), 'empty answer written to cache');
+
+            // Bad 200 body, older good cache: expired-cache, file unchanged
+            t = mk();
+            fs.writeFileSync(t.file, JSON.stringify(GOOD_RAW));
+            const old = new Date(Date.now() - 24 * 3600 * 1000);
+            fs.utimesSync(t.file, old, old);
+            const before = fs.readFileSync(t.file, 'utf8');
+            t.svc.httpGetJson = async () => ({ error: 'x' });
+            r = await t.svc.getTodoistData();
+            assert(r.source === 'expired-cache' && r.tasks.length === 1 && /^good-/.test(r.tasks[0].content), 'bad 200 body -> expired cache with the good data');
+            assert(fs.readFileSync(t.file, 'utf8') === before, 'good cache file content unchanged');
+
+            // Bad 200 body, no cache: fixture, nothing written
+            t = mk();
+            t.svc.httpGetJson = async () => ({ error: 'x' });
+            r = await t.svc.getTodoistData();
+            assert(r.source === 'fixture', 'bad 200 body, no cache -> fixture');
+            assert(!fs.existsSync(t.file), 'no cache file written');
+        } finally {
+            console.warn = warn;
+        }
+    }
 
     console.log('\nBad payloads must not poison the cache:');
     // Distinctive tasks in both a Work and a non-Work project, so the visible
