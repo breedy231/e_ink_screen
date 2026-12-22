@@ -6,6 +6,7 @@
  */
 
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const RssService = require('./rss-service');
@@ -177,6 +178,77 @@ async function runTests() {
         assert(r.source === 'expired-cache' && isGood(r), 'expired good cache + API down -> expired-cache');
     } finally {
         console.warn = origWarn;
+    }
+
+    console.log('\nA 200 reply without a themes array is a failed fetch:');
+    // Real HTTP against a local server (127.0.0.1, random port), so the check
+    // inside fetchDigest() itself is what is under test, not a stub.
+    let responseBody = '';
+    const server = http.createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(responseBody);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${server.address().port}/last_digest.json`;
+    const makeHttpSvc = () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rss-test-'));
+        return { svc: new RssService({ digestUrl: url, cacheDir: dir }), dir, file: path.join(dir, 'rss_cache.json') };
+    };
+    const origWarn2 = console.warn;
+    console.warn = () => {};
+    try {
+        // A real empty digest is still valid data.
+        responseBody = JSON.stringify({ themes: [] });
+        let h = makeHttpSvc();
+        let r = await h.svc.getRssData();
+        assert(r.source === 'api' && r.themes.length === 0, '{ themes: [] } -> source api, zero themes');
+        assert(fs.existsSync(h.file), '{ themes: [] } is cached');
+
+        // Each wrong shape rejects from fetchDigest itself.
+        const badBodies = ['{}', '{"error":"x"}', '{"themes":{}}', '[]', 'null'];
+        for (const body of badBodies) {
+            responseBody = body;
+            h = makeHttpSvc();
+            let message = null;
+            try {
+                await h.svc.fetchDigest();
+            } catch (error) {
+                message = error.message;
+            }
+            assert(message === 'RSS digest has no themes array', `body ${body} rejects with "no themes array"`);
+        }
+
+        // Bad body, good older cache: expired cache served, file untouched.
+        for (const body of badBodies) {
+            responseBody = body;
+            h = makeHttpSvc();
+            fs.writeFileSync(h.file, JSON.stringify(GOOD));
+            fs.utimesSync(h.file, old, old);
+            const before = fs.readFileSync(h.file, 'utf8');
+            const mtimeBefore = fs.statSync(h.file).mtimeMs;
+            r = await h.svc.getRssData();
+            assert(r.source === 'expired-cache' && isGood(r), `body ${body} + older cache -> expired-cache with good data`);
+            assert(fs.readFileSync(h.file, 'utf8') === before && fs.statSync(h.file).mtimeMs === mtimeBefore,
+                `body ${body} leaves the good cache file unchanged`);
+        }
+
+        // Bad body, no cache: fixture, nothing written.
+        for (const body of badBodies) {
+            responseBody = body;
+            h = makeHttpSvc();
+            r = await h.svc.getRssData();
+            assert(r.source === 'fixture', `body ${body}, no cache -> fixture`);
+            assert(!fs.existsSync(h.file), `body ${body}, no cache -> nothing written`);
+        }
+
+        // A full valid payload still comes through unchanged.
+        responseBody = JSON.stringify(GOOD);
+        h = makeHttpSvc();
+        r = await h.svc.getRssData();
+        assert(r.source === 'api' && isGood(r) && r.themes.length === 1, 'valid payload -> source api, parsed as before');
+    } finally {
+        console.warn = origWarn2;
+        await new Promise((resolve) => server.close(resolve));
     }
 
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
