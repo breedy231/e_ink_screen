@@ -124,6 +124,7 @@ async function runTests() {
         });
         svc.httpGetJson = async (urlPath) => {
             if (urlPath === '/health-snapshots') return snapshots;
+            if (urlPath === '/recovery-summary') return { muscles: [] };
             return {};
         };
         return svc;
@@ -146,6 +147,94 @@ async function runTests() {
     fetched = await stubFetch([{ date: '2026-12-02', bodyWeightKg: 'abc' }, { date: '2026-12-01', bodyWeightKg: null }]).fetchAll();
     assert(fetched.latestSnapshot === null, 'no usable rows -> latestSnapshot null');
     assert(fetched.latestSnapshot === null && service.parseData(fetched).weight === null, 'and weight null end to end');
+
+    console.log('\nA 200 reply without the expected field is a failed fetch:');
+    const bodies = (nutrition, recovery, snapshots = []) => async (urlPath) => {
+        if (urlPath === '/goals/daily-nutrition') return nutrition;
+        if (urlPath === '/recovery-summary') return recovery;
+        if (urlPath === '/health-snapshots') return snapshots;
+        throw new Error(`unexpected path ${urlPath}`);
+    };
+    const withBodies = (nutrition, recovery, snapshots) => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fitness-test-'));
+        const svc = new FitnessService({ apiKey: 'test-key', cacheDir: dir });
+        svc.httpGetJson = bodies(nutrition, recovery, snapshots);
+        return { svc, dir, file: path.join(dir, 'fitness_cache.json') };
+    };
+    const rejection = async (svc) => {
+        try {
+            await svc.fetchAll();
+            return null;
+        } catch (error) {
+            return error;
+        }
+    };
+    const origWarn2 = console.warn;
+    console.warn = () => {};
+    try {
+        // Valid: a real empty recovery answer is still data.
+        let v = withBodies({ calories: { current: 1, target: 2 } }, { muscles: [] }, []);
+        let res = await v.svc.getFitnessData();
+        assert(res.source === 'api', 'valid nutrition + empty muscles [] -> source api');
+        assert(fs.existsSync(v.file), 'valid empty-recovery answer is cached');
+        assert(res.recovery.length === 0 && res.nutrition.calories.current === 1, 'empty recovery parses as empty');
+
+        // Nutrition: any object passes (even { error }), non-objects reject.
+        v = withBodies({ error: 'x' }, { muscles: [] });
+        assert(await rejection(v.svc) === null, "nutrition { error: 'x' } is accepted (it is an object)");
+        for (const [label, body] of [['null', null], ['[]', []], ["'x'", 'x'], ['undefined', undefined], ['5', 5]]) {
+            const err = await rejection(withBodies(body, { muscles: [] }).svc);
+            assert(err instanceof Error && err.message.includes('/goals/daily-nutrition'),
+                `nutrition ${label} rejects, naming the endpoint`);
+        }
+
+        // Recovery: needs a muscles array.
+        for (const [label, body] of [
+            ['{}', {}], ["{ error: 'x' }", { error: 'x' }], ['{ muscles: {} }', { muscles: {} }],
+            ['{ muscles: null }', { muscles: null }], ['null', null], ['[]', []], ["'x'", 'x'], ['undefined', undefined]
+        ]) {
+            const err = await rejection(withBodies({}, body).svc);
+            assert(err instanceof Error && err.message.includes('/recovery-summary'),
+                `recovery ${label} rejects, naming the endpoint`);
+        }
+
+        // Snapshots stay tolerant.
+        v = withBodies({}, { muscles: [] }, { error: 'x' });
+        const tolerant = await rejection(v.svc);
+        assert(tolerant === null, 'non-array /health-snapshots still accepted');
+        assert((await v.svc.fetchAll()).latestSnapshot === null, 'non-array snapshots -> no weight');
+
+        // Bad 200 body + good older cache -> expired-cache, cache untouched.
+        const cachedGood = {
+            nutrition: { calories: { current: 5, target: 9 } },
+            recovery: { muscles: [{ name: 'Lats', recoveryPct: 80 }] },
+            latestSnapshot: null
+        };
+        const longAgo = new Date(Date.now() - 24 * 3600 * 1000);
+        for (const [label, nBody, rBody] of [
+            ['recovery { error }', {}, { error: 'x' }],
+            ['recovery {}', {}, {}],
+            ['nutrition null', null, { muscles: [] }]
+        ]) {
+            v = withBodies(nBody, rBody);
+            fs.writeFileSync(v.file, JSON.stringify(cachedGood));
+            fs.utimesSync(v.file, longAgo, longAgo);
+            const before = fs.readFileSync(v.file, 'utf8');
+            res = await v.svc.getFitnessData();
+            assert(res.source === 'expired-cache' && res.recovery.length === 1 && res.recovery[0].muscle === 'Lats'
+                && res.nutrition.calories.current === 5,
+                `bad body (${label}) + older cache -> expired-cache with the good data`);
+            assert(fs.readFileSync(v.file, 'utf8') === before, `bad body (${label}): cache file unchanged`);
+        }
+
+        // Bad 200 body + no cache -> fixture, nothing written.
+        v = withBodies({ error: 'x' }, { error: 'x' });
+        res = await v.svc.getFitnessData();
+        assert(res.source === 'fixture', 'bad body, no cache -> fixture');
+        assert(!fs.existsSync(v.file), 'bad body, no cache: nothing written');
+    } finally {
+        console.warn = origWarn2;
+    }
 
     console.log('\nBad payloads must not poison the cache:');
     // After the parser hardening no JSON shape makes parseData throw, so the
