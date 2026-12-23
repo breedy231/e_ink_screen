@@ -163,20 +163,60 @@ class TransitService {
         const routes = STOPS.bus.map(s => s.route).join(',');
         const url = `https://ctabustracker.com/bustime/api/v3/getpredictions?` +
             `key=${encodeURIComponent(this.busApiKey)}&rt=${routes}&stpid=${stopIds}&format=json`;
-        return this.httpGetJson(url);
+        return this.httpGetJson(url).then((body) => { this.checkBusBody(body); return body; });
     }
 
     fetchTrainArrivals() {
         if (!this.trainApiKey) return Promise.resolve(null);
         const url = `https://lapi.transitchicago.com/api/1.0/ttarrivals.aspx?` +
             `key=${encodeURIComponent(this.trainApiKey)}&mapid=${STOPS.rail.mapid}&outputType=JSON`;
-        return this.httpGetJson(url);
+        return this.httpGetJson(url).then((body) => { this.checkTrainBody(body); return body; });
     }
 
     fetchAlerts() {
         const routeParams = ROUTE_IDS_FOR_ALERTS.map(r => `routeid=${encodeURIComponent(r)}`).join('&');
         const url = `https://lapi.transitchicago.com/api/1.0/alerts.aspx?outputType=JSON&activeonly=true&${routeParams}`;
-        return this.httpGetJson(url);
+        return this.httpGetJson(url).then((body) => { this.checkAlertsBody(body); return body; });
+    }
+
+    // ---- body checks (a 200 reply can still be an error body) ----
+    // CTA reports a bad key, a day-limit overrun and similar faults inside a
+    // 200 reply. Each check throws on one, so fetchWithFallback keeps the old
+    // cache instead of overwriting it with "no buses, no trains". Messages
+    // name the feed only: never the key or the request URL.
+
+    checkBusBody(body) {
+        const resp = body && body['bustime-response'];
+        if (!isPlainObject(resp)) {
+            throw new Error('Transit bus reply is not a bustime-response object');
+        }
+        const hasPrd = Array.isArray(resp.prd) ? resp.prd.length > 0 : Boolean(resp.prd);
+        if (hasPrd) return;
+        const faults = asList(resp.error).filter(e =>
+            typeof e.msg === 'string' && /key|transaction|limit|invalid|access|unauthor/i.test(e.msg));
+        if (faults.length > 0) {
+            throw new Error('Transit bus reply is an API error (key or quota)');
+        }
+    }
+
+    checkTrainBody(body) {
+        const ctatt = body && body.ctatt;
+        if (!isPlainObject(ctatt)) {
+            throw new Error('Transit train reply is not a ctatt object');
+        }
+        if (ctatt.errCd !== undefined && ctatt.errCd !== null && String(ctatt.errCd) !== '0') {
+            throw new Error(`Transit train reply is an API error (errCd ${String(ctatt.errCd).slice(0, 20)})`);
+        }
+    }
+
+    checkAlertsBody(body) {
+        const alerts = body && body.CTAAlerts;
+        if (!isPlainObject(alerts)) {
+            throw new Error('Transit alerts reply is not a CTAAlerts object');
+        }
+        if (alerts.ErrorCode !== undefined && alerts.ErrorCode !== null && String(alerts.ErrorCode) !== '0') {
+            throw new Error(`Transit alerts reply is an API error (ErrorCode ${String(alerts.ErrorCode).slice(0, 20)})`);
+        }
     }
 
     // ---- parsers (raw CTA shape -> our shape) ----
