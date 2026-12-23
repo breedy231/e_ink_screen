@@ -619,7 +619,8 @@ async function main() {
             const out = expand([single, allDayRepeat], '2027-03-02');
             assertEquals(out.length, 2, 'both kept');
             check(out[0] === single, 'a non-repeating event is the same object, even outside the window');
-            check(out[1] === allDayRepeat, 'an all-day repeating event is left exactly as it was (spec 51)');
+            // Spec 51 changed this: an all-day repeat is now expanded (cases below), so it is a new instance.
+            check(out[1] !== allDayRepeat && service.mapEvents([out[1]])[0].startDate === '2027-03-02', 'an all-day repeating event becomes its Mar 2 instance (spec 51)');
         }
 
         console.log('\nSpec 50 case 7: a repeat rule that cannot be expanded does not break the rest');
@@ -673,6 +674,147 @@ async function main() {
                 assertEquals(out.upcoming.map((e) => `${e.name}@${e.time} ${e.timeSuffix}`).join('|'), 'Pottery class@Fri, Mar 5 9:00 AM', 'upcoming shows Friday only (Mar 9 is past the 7-day tile)');
             } finally {
                 ical.async.fromURL = realFromURL;
+            }
+        }
+    }
+
+    // ---- Spec 51: all-day repeating events -----------------------------------
+    {
+        const ical = require('node-ical');
+        const service = makeService();
+        const veventsOf = (...bodies) => {
+            const text = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//test//EN', ...bodies, 'END:VCALENDAR'].join('\r\n');
+            return Object.values(ical.sync.parseICS(text)).filter((e) => e.type === 'VEVENT');
+        };
+        const vevent = (uid, lines) => ['BEGIN:VEVENT', `UID:${uid}`, 'DTSTAMP:20260101T000000Z', ...lines, 'END:VEVENT'].join('\r\n');
+        // Window = today (startKey) through the start of today+8, as fetchCalendarData builds it.
+        const expand = (vevents, startKey) => {
+            const { windowStart, windowEnd } = service.expansionWindow(new Date(service.zonedMidnightMs(startKey) + 3600 * 1000));
+            return service.expandRecurring(vevents, windowStart, windowEnd);
+        };
+        const days = (list) => service.mapEvents(list).map((e) => `${e.startDate}..${e.endDate}`).sort();
+        const dow = (key) => new Date(`${key}T00:00:00Z`).getUTCDay(); // 1 = Monday
+        // Chicago noon of a date key, as a `now`.
+        const noon = (key) => new Date(service.zonedMidnightMs(key) + 12 * 3600 * 1000);
+
+        const birthday = (extra = []) => vevent('bday@test', [
+            'DTSTART;VALUE=DATE:20100305', 'RRULE:FREQ=YEARLY', 'SUMMARY:Sam birthday', ...extra
+        ]);
+        const mondays = (extra = []) => vevent('mon@test', [
+            'DTSTART;VALUE=DATE:20270201', 'RRULE:FREQ=WEEKLY;BYDAY=MO', 'SUMMARY:Trash day', ...extra
+        ]);
+
+        console.log('\nSpec 51 case 1: yearly birthday lands on its own date');
+        {
+            const out = expand(veventsOf(birthday()), '2027-03-02');
+            assertEquals(out.length, 1, 'one instance in the window');
+            const [m] = service.mapEvents(out);
+            assertEquals(m.startDate, '2027-03-05', 'startDate is Mar 5');
+            assertEquals(m.endDate, '2027-03-06', 'endDate is the next day (no DTEND = one day)');
+            assertEquals(m.allDay, true, 'still all-day');
+            assertEquals(expand(veventsOf(birthday()), '2027-03-06').length, 0, 'a window after Mar 5 has none');
+            assertEquals(expand(veventsOf(birthday()), '2027-02-20').length, 0, 'a window ending before Mar 5 has none (Feb 20..27)');
+            check(out.every((e) => !('rrule' in e) && !('exdate' in e) && !('recurrences' in e)), 'instances carry no repeat data');
+        }
+
+        console.log('\nSpec 51 case 2: weekly Monday never shifts across DST changes');
+        {
+            for (const [label, first, last] of [['spring-forward 2027-03-14', '2027-03-01', '2027-03-25'], ['fall-back 2027-11-07', '2027-10-25', '2027-11-15']]) {
+                let bad = [];
+                let n = 0;
+                for (let key = first; key <= last; key = service.addDaysToKey(key, 1)) {
+                    const keys = service.mapEvents(expand(veventsOf(mondays()), key)).map((e) => e.startDate);
+                    n += keys.length;
+                    bad = bad.concat(keys.filter((k) => dow(k) !== 1));
+                    // The Monday in [key, key+7] must be present exactly once.
+                    const expected = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => service.addDaysToKey(key, i)).filter((k) => dow(k) === 1);
+                    if (keys.slice().sort().join() !== expected.join()) bad.push(`window ${key}: got ${keys}, wanted ${expected}`);
+                }
+                assertEquals(bad.join(' ; '), '', `${label}: every window holds exactly the Monday dates, none on Sunday/Tuesday (${n} instances)`);
+            }
+            const out = service.mapEvents(expand(veventsOf(mondays()), '2027-03-10'));
+            assertEquals(out.map((e) => `${e.startDate}..${e.endDate}`).join('|'), '2027-03-15..2027-03-16', 'Mar 15 instance spans exactly one date');
+        }
+
+        console.log('\nSpec 51 case 3: EXDATE;VALUE=DATE removes that date');
+        {
+            const out = expand(veventsOf(mondays(['EXDATE;VALUE=DATE:20270308'])), '2027-03-08');
+            assertEquals(days(out).join('|'), '2027-03-15..2027-03-16', 'Mar 8 is missing, Mar 15 is kept');
+        }
+
+        console.log('\nSpec 51 case 4: RECURRENCE-ID;VALUE=DATE override');
+        {
+            const rename = vevent('mon@test', ['RECURRENCE-ID;VALUE=DATE:20270308', 'DTSTART;VALUE=DATE:20270308', 'SUMMARY:Trash day (holiday)']);
+            const out = expand(veventsOf(mondays(), rename), '2027-03-08');
+            assertEquals(out.length, 2, 'Mar 8 and Mar 15: one instance each, no duplicate');
+            const [mar8, mar15] = service.mapEvents(out).sort((a, b) => a.startDate.localeCompare(b.startDate));
+            assertEquals(`${mar8.startDate} ${mar8.summary}`, '2027-03-08 Trash day (holiday)', 'Mar 8 is renamed');
+            assertEquals(`${mar15.startDate} ${mar15.summary}`, '2027-03-15 Trash day', 'Mar 15 keeps the master name');
+            // Moved to another day in the window (Mon Mar 8 -> Thu Mar 11).
+            const moved = vevent('mon@test', ['RECURRENCE-ID;VALUE=DATE:20270308', 'DTSTART;VALUE=DATE:20270311', 'SUMMARY:Trash day (moved)']);
+            assertEquals(days(expand(veventsOf(mondays(), moved), '2027-03-08')).join('|'), '2027-03-11..2027-03-12|2027-03-15..2027-03-16', 'an override that moves the day shows on the new date only');
+        }
+
+        console.log('\nSpec 51 case 5: 3-day repeat keeps its length and covers today');
+        {
+            const trip = vevent('trip@test', ['DTSTART;VALUE=DATE:20270301', 'DTEND;VALUE=DATE:20270304', 'RRULE:FREQ=WEEKLY;BYDAY=MO', 'SUMMARY:Cabin']);
+            // Window starts Wed Mar 3: the Mar 1..4 instance began before today but still runs.
+            const out = expand(veventsOf(trip), '2027-03-03');
+            assertEquals(days(out).join('|'), '2027-03-01..2027-03-04|2027-03-08..2027-03-11', 'each instance spans 3 dates; the running one is included');
+            const shown = service.formatForDashboard({ events: service.mapEvents(out), _source: 'api' }, noon('2027-03-03'));
+            assertEquals(names(shown.today).join('|'), 'Cabin', 'the running instance is listed under today');
+            assertEquals(shown.tomorrow.length, 0, 'but not under tomorrow: the end date (Mar 4) is exclusive');
+            // Window starts Thu Mar 4: the Mar 1..4 instance ended before today, so it is out.
+            assertEquals(days(expand(veventsOf(trip), '2027-03-04')).join('|'), '2027-03-08..2027-03-11', 'an instance that ended before today is dropped');
+        }
+
+        console.log('\nSpec 51 case 6: through fetchCalendarData and formatForDashboard');
+        {
+            const text = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//test//EN',
+                vevent('trash@test', ['DTSTART;VALUE=DATE:20270225', 'RRULE:FREQ=WEEKLY;BYDAY=TH', 'SUMMARY:Trash day']),
+                'END:VCALENDAR'].join('\r\n');
+            const realFromURL = ical.async.fromURL;
+            ical.async.fromURL = async () => ical.sync.parseICS(text);
+            try {
+                const svc = makeService();
+                const show = async (key) => svc.formatForDashboard(await svc.fetchCalendarData(noon(key)), noon(key));
+                let out = await show('2027-03-04'); // Thursday
+                assertEquals(out.today.map((e) => `${e.name}@${e.time}`).join('|'), 'Trash day@All day', 'Thursday: "All day" under today');
+                assertEquals(out.tomorrow.length + out.upcoming.length, 0, 'nothing else that week shown');
+                out = await show('2027-03-03'); // Wednesday
+                assertEquals(out.tomorrow.map((e) => `${e.name}@${e.time}`).join('|'), 'Trash day@All day', 'Wednesday: "All day" under tomorrow');
+                assertEquals(out.today.length, 0, 'not under today');
+                out = await show('2027-03-01'); // Monday
+                assertEquals(out.upcoming.map((e) => `${e.name}@${e.time}`).join('|'), 'Trash day@Thu, Mar 4', 'Monday: upcoming with the Thu, Mar 4 label');
+            } finally {
+                ical.async.fromURL = realFromURL;
+            }
+        }
+
+        console.log('\nSpec 51 case 7: non-repeating all-day events and timed repeats are unchanged');
+        {
+            const single = veventsOf(vevent('once@test', ['DTSTART;VALUE=DATE:20270305', 'DTEND;VALUE=DATE:20270307', 'SUMMARY:Conference']))[0];
+            const out = expand([single], '2027-03-02');
+            check(out.length === 1 && out[0] === single, 'the same object passes through');
+            const far = expand([single], '2027-06-01');
+            check(far.length === 1 && far[0] === single, 'and is not filtered by the window (as before)');
+            assertEquals(days(out).join('|'), '2027-03-05..2027-03-07', 'dates as before');
+        }
+
+        console.log('\nSpec 51 case 8: an all-day repeat the library cannot expand keeps the master');
+        {
+            const warn = console.warn;
+            let warned = 0;
+            console.warn = () => { warned++; };
+            try {
+                const vevents = veventsOf(birthday(), mondays());
+                vevents.find((e) => e.summary === 'Sam birthday').rrule = {}; // not a real rule: the library throws
+                const out = expand(vevents, '2027-03-02');
+                assertEquals(warned, 1, 'one warning for the broken event');
+                check(out.includes(vevents.find((e) => e.summary === 'Sam birthday')), 'the broken master is kept as it is');
+                assertEquals(days(out.filter((e) => e.summary === 'Trash day')).join('|'), '2027-03-08..2027-03-09', 'the other repeat still expands (Mon Mar 8)');
+            } finally {
+                console.warn = warn;
             }
         }
     }
