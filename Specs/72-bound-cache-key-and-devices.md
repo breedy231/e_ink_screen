@@ -47,9 +47,8 @@ cache entry.
 
 Existing assertions to change on purpose: the first check of Test 4 expects
 `a=2&b=1` in the key; those are now dropped, so the key starts
-`/dashboard?device=kitchen#q`. In `device-alerts.test.js`, change only checks
-that an unknown id gets its **own** entry; keep every check that it is inert
-and never credited to `v0`. Name them in the commit.
+`/dashboard?device=kitchen#q`. Name it in the
+commit. `device-alerts.test.js`: existing checks stay as they are; add new ones.
 
 ## Done when
 

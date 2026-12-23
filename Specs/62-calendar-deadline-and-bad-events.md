@@ -37,8 +37,8 @@ calendar address in the log.
   - `mapEvents` skips an event whose start is not a valid date. Count the
     skipped ones and log one line per fetch, `Calendar: skipped N event(s)
     with no usable start`, without titles.
-  - An unexpected throw for one event in `mapEvents` or `expandRecurring`
-    skips that event only.
+  - An unexpected throw for one event in `mapEvents` skips that event only.
+    `expandRecurring` still keeps the master event, as today (a test pins it).
   - Failed fetch: log and rethrow a safe message. A small pure helper
     `safeFetchError(error)` gives `calendar request timed out` for a
     `TimeoutError`/`AbortError`, `calendar server answered <3-digit status>`

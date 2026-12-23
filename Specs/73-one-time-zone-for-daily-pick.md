@@ -31,7 +31,10 @@ configured zone, so the pick depends only on the Chicago date.
   the selector's zone.
 - In: `render-utils.js`: `getDailyQuote` calls `dayOfYear(now)`. Same quotes
   on the same days, no zone added.
-- In: the two tests: pass fixed UTC instants (17:00Z on the day). Test 14 can
+- In: Test 11 of `pokemon-service.test.js`: build its two same-day times as UTC
+  instants of one Chicago day (05:30Z and 17:00Z on 2026-06-10). CI runs in UTC,
+  where the machine-local times fall on two Chicago days.
+- In: the two holiday tests: pass fixed UTC instants (17:00Z on the day). Test 14 can
   drop its workaround of giving the selector the machine's zone: use
   `America/Chicago` and dates built as UTC instants.
 - Out: scoring, history, holiday rules, the data file.

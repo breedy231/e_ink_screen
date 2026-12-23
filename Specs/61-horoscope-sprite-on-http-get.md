@@ -72,4 +72,4 @@ download).
 ## Done when
 
 `cd server && npm test` and `npm run lint` pass, and no file in `server/`
-except `http-get.js` and tests calls `http.get(` or `https.get(`.
+except `http-get.js`, `build-pokemon-db.js` and tests calls `http.get(` or `https.get(`.

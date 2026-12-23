@@ -41,7 +41,9 @@ one tested module and move the three services that share one shape.
 
 ### `async loadFeed({ cache, fetch, parse, checkCached })`
 
-Returns `{ value, source, ageMs }`. In order:
+Returns `{ value, source, ageMs, error }`. `error` is the message of the last
+failed fetch or parse in this call, else `null`; callers that share one fetch
+all get it (weather needs it for `_error` in spec 64). In order:
 
 1. Fresh cache that reads, passes `checkCached` (optional, throws if unusable)
    and parses: `source: 'cache'`.
@@ -49,7 +51,7 @@ Returns `{ value, source, ageMs }`. In order:
    first, then `write` the raw body: `source: 'api'`, `ageMs: 0`.
 3. Any cache, whatever its age, that passes the same checks:
    `source: 'expired-cache'`.
-4. `{ value: null, source: null, ageMs: null }`; the service picks its fixture.
+4. `{ value: null, source: null, ageMs: null, error }`; the service picks its fixture.
 
 - An error in `fetch` logs `<label> fetch failed: ...`; an error in `parse` of
   a fetched body logs `<label> payload unusable: ...`. Neither escapes.
