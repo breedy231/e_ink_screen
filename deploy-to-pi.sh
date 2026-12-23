@@ -1,6 +1,6 @@
 #!/bin/bash
 # Deploy dashboard server code to Raspberry Pi and restart the service.
-# Usage: ./deploy-to-pi.sh [--preview] [--no-restart] [--setup-auto-deploy]
+# Usage: ./deploy-to-pi.sh [--preview] [--no-restart] [--skip-install] [--setup-auto-deploy]
 #
 # This syncs the server/ directory to the Pi and restarts the systemd service.
 # After restart, fetches the generated dashboard image back so you can view it locally.
@@ -21,16 +21,19 @@ PREVIEW_DIR="$PROJECT_ROOT/test-images"
 # Parse args
 RESTART=true
 PREVIEW=false
+SKIP_INSTALL=false
 for arg in "$@"; do
     case $arg in
         --no-restart) RESTART=false ;;
         --preview) PREVIEW=true ;;
+        --skip-install) SKIP_INSTALL=true ;;
         --setup-auto-deploy) SETUP_AUTO=true ;;
         --help|-h)
-            echo "Usage: ./deploy-to-pi.sh [--preview] [--no-restart] [--setup-auto-deploy]"
+            echo "Usage: ./deploy-to-pi.sh [--preview] [--no-restart] [--skip-install] [--setup-auto-deploy]"
             echo ""
             echo "  --preview            Fetch the generated dashboard image back and open it"
             echo "  --no-restart         Sync files but don't restart the service"
+            echo "  --skip-install       Keep the Pi's packages even if package-lock.json changed"
             echo "  --setup-auto-deploy  Set up Pi to auto-pull from GitHub (one-time setup)"
             exit 0
             ;;
@@ -49,25 +52,47 @@ fi
 
 echo "=== Deploy to Pi ==="
 
-# 1. Sync server code
+# 1. Install changed packages, before any code is copied.
+# The Pi keeps a stamp of the lockfile its packages were installed from. If it
+# differs, install into a staging folder first: if that fails, nothing on the Pi
+# has changed and the running packages are untouched.
+STAMP="node_modules/.deployed-lock-md5"
+STAGE_DIR="dashboard-server/.deps-next"
+LOCAL_LOCK_HASH=$(md5 -q "$PROJECT_ROOT/${LOCAL_DIR}package-lock.json")
+REMOTE_LOCK_HASH=$(ssh "$PI_HOST" "cat ~/$PI_DIR/$STAMP 2>/dev/null || echo none")
+SWAP_DEPS=false
+
+if [ "$LOCAL_LOCK_HASH" = "$REMOTE_LOCK_HASH" ]; then
+    echo "Packages: up to date"
+elif [ "$SKIP_INSTALL" = true ]; then
+    echo "WARNING: package-lock.json changed, but --skip-install leaves the Pi's packages as they are"
+else
+    echo "package-lock.json changed, installing packages on the Pi (can take a while) ..."
+    ssh "$PI_HOST" "rm -rf ~/$STAGE_DIR && mkdir -p ~/$STAGE_DIR"
+    rsync -az "$PROJECT_ROOT/${LOCAL_DIR}package.json" "$PROJECT_ROOT/${LOCAL_DIR}package-lock.json" "$PI_HOST:~/$STAGE_DIR/"
+    if ! ssh "$PI_HOST" "cd ~/$STAGE_DIR && npm ci --omit=dev && echo $LOCAL_LOCK_HASH > $STAMP"; then
+        echo "ERROR: package install failed. Nothing was deployed and the service was not restarted."
+        echo "To deploy code only, with the Pi's current packages: ./deploy-to-pi.sh --skip-install"
+        exit 1
+    fi
+    SWAP_DEPS=true
+fi
+
+# 2. Sync server code
 echo -n "Syncing server/ -> pi:~/$PI_DIR ... "
 rsync -az --delete \
     --exclude 'node_modules' \
+    --exclude 'node_modules.prev' \
     --exclude 'cache' \
     --exclude '*.log' \
     "$PROJECT_ROOT/$LOCAL_DIR" \
     "$PI_HOST:~/$PI_DIR/"
 echo "done"
 
-# 2. Check if package.json changed (need npm install)
-REMOTE_PKGJSON_HASH=$(ssh "$PI_HOST" "md5sum ~/$PI_DIR/package.json 2>/dev/null | cut -d' ' -f1" 2>/dev/null || echo "none")
-LOCAL_PKGJSON_HASH=$(md5 -q "$PROJECT_ROOT/$LOCAL_DIR/package.json" 2>/dev/null || echo "none")
-
-if [ "$REMOTE_PKGJSON_HASH" != "none" ] && [ "$LOCAL_PKGJSON_HASH" = "$REMOTE_PKGJSON_HASH" ]; then
-    : # hashes match after sync, no npm install needed
-else
-    echo -n "package.json changed, running npm install on Pi ... "
-    ssh "$PI_HOST" "cd ~/$PI_DIR && npm install --production 2>&1 | tail -1"
+if [ "$SWAP_DEPS" = true ]; then
+    # Keep the old packages as node_modules.prev for a quick way back.
+    echo -n "Switching to the new packages ... "
+    ssh "$PI_HOST" "cd ~/$PI_DIR && rm -rf node_modules.prev && { [ ! -d node_modules ] || mv node_modules node_modules.prev; } && mv ~/$STAGE_DIR/node_modules node_modules && rm -rf ~/$STAGE_DIR"
     echo "done"
 fi
 

@@ -169,7 +169,7 @@ curl "http://localhost:3000/dashboard?refresh=true" -o /tmp/test.png
 # From Mac - Deploy updated code to Pi
 cd /path/to/e_ink_screen
 
-./deploy-to-pi.sh   # rsync + npm install + systemd restart
+./deploy-to-pi.sh   # npm ci if package-lock.json changed, rsync, systemd restart
 ```
 
 Production deploys are manual rsync via `deploy-to-pi.sh`, not a git checkout on
