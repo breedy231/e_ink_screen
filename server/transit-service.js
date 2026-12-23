@@ -37,6 +37,16 @@ function asList(x) {
     return list.filter(isPlainObject);
 }
 
+// Bus countdown (CTA `prdctdn`) -> minutes, or null when there is no
+// numeric estimate. 'DUE' is 0. Negative values (delayed buses) clamp to 0,
+// like the rail parser does.
+function parseBusCountdown(v) {
+    if (v === 'DUE') return 0;
+    if (typeof v === 'number') return Number.isFinite(v) ? Math.max(0, v) : null;
+    if (typeof v === 'string' && /^-?\d+$/.test(v.trim())) return Math.max(0, parseInt(v.trim(), 10));
+    return null;
+}
+
 class TransitService {
     constructor(options = {}) {
         this.busApiKey = options.busApiKey || config.CTA_BUS_API_KEY;
@@ -177,12 +187,13 @@ class TransitService {
             const arrivals = prds
                 .filter(p => p.rt === stopCfg.route && p.stpid === stopCfg.stopId)
                 .map(p => ({
-                    // CTA sometimes reports negative countdowns for delayed
-                    // buses; clamp like the rail parser does.
-                    minutes: p.prdctdn === 'DUE' ? 0 : Math.max(0, parseInt(p.prdctdn, 10) || 0),
+                    minutes: parseBusCountdown(p.prdctdn),
                     destination: p.des,
                     isDelayed: p.dly === true || p.dly === 'true'
                 }))
+                // No numeric countdown (CTA's 'DLY') means no estimate: drop
+                // it here, before the sort and slice, so it uses no slot.
+                .filter(a => a.minutes !== null)
                 .sort((a, b) => a.minutes - b.minutes)
                 .slice(0, 3);
             return {

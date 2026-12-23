@@ -71,12 +71,43 @@ function runOddPayloadTests(service) {
         assert(!threw && allBusStopsPresentAndEmpty(result), `raw is ${label}: every stop present with arrivals: []`);
     }
 
-    // Pins today's behavior on purpose (spec 30): a non-numeric countdown such
-    // as 'DLY' reads as 0 minutes. Not endorsed: see NIGHT_TODOS.md. If fixed, change this on purpose.
-    const unparseable = service.parseBusPredictions({ 'bustime-response': { prd: [{ ...GOOD_BUS, prdctdn: 'soon' }, { ...GOOD_BUS, prdctdn: 'DUE' }] } });
-    assert(busFor(unparseable, '8').arrivals.length === 2 && busFor(unparseable, '8').arrivals.every(a => a.minutes === 0),
-        'An unparseable prdctdn keeps today\'s result (0 minutes) and DUE is 0');
-    assert(unparseable.every(b => b.arrivals.every(a => Number.isFinite(a.minutes))), 'Bus minutes are always finite');
+    // Spec 53: a prediction with no numeric countdown (CTA's 'DLY') is dropped,
+    // not shown as 0 minutes.
+    const minutesFor = prdctdn => {
+        const r = service.parseBusPredictions({ 'bustime-response': { prd: [{ ...GOOD_BUS, prdctdn }] } });
+        return busFor(r, '8').arrivals.map(a => a.minutes);
+    };
+    const withoutCountdown = { ...GOOD_BUS };
+    delete withoutCountdown.prdctdn;
+    assert(JSON.stringify(minutesFor('DUE')) === '[0]', 'DUE is kept as 0 minutes');
+    assert(JSON.stringify(minutesFor('5')) === '[5]', '"5" is kept as 5');
+    assert(JSON.stringify(minutesFor(' 7 ')) === '[7]', '" 7 " (padded) is kept as 7');
+    assert(JSON.stringify(minutesFor('-2')) === '[0]', '"-2" is kept and clamped to 0');
+    assert(JSON.stringify(minutesFor(4)) === '[4]', 'A finite number 4 is kept as 4');
+    assert(JSON.stringify(minutesFor(-3)) === '[0]', 'A negative number clamps to 0');
+    for (const [label, v] of [['DLY', 'DLY'], ['soon', 'soon'], ['empty string', ''], ['null', null], ['NaN', NaN], ['Infinity', Infinity], ['an object', {}], ['"5 min"', '5 min']]) {
+        assert(minutesFor(v).length === 0, `prdctdn ${label} is dropped`);
+    }
+    const missing = service.parseBusPredictions({ 'bustime-response': { prd: [withoutCountdown] } });
+    assert(busFor(missing, '8').arrivals.length === 0, 'A missing prdctdn is dropped');
+
+    const withDly = service.parseBusPredictions({ 'bustime-response': { prd: [
+        { ...GOOD_BUS, prdctdn: '12' },
+        { ...GOOD_BUS, prdctdn: 'DLY', des: 'LATE' },
+        { ...GOOD_BUS, prdctdn: '3' },
+        { ...GOOD_BUS, prdctdn: '20' },
+        { ...GOOD_BUS, prdctdn: '8' }
+    ] } });
+    const kept = busFor(withDly, '8').arrivals;
+    assert(JSON.stringify(kept.map(a => a.minutes)) === '[3,8,12]', 'Four valid rows plus one DLY give the 3 soonest valid rows');
+    assert(!kept.some(a => a.destination === 'LATE'), 'The DLY row never appears');
+
+    const onlyDly = service.parseBusPredictions({ 'bustime-response': { prd: [{ ...GOOD_BUS, prdctdn: 'DLY' }, { ...GOOD_BUS, prdctdn: 'DLY' }] } });
+    assert(allBusStopsPresentAndEmpty(onlyDly), 'Only DLY rows gives arrivals: [] with every stop still present');
+
+    const dlyFlag = service.parseBusPredictions({ 'bustime-response': { prd: [{ ...GOOD_BUS, dly: true, prdctdn: '6' }] } });
+    assert(busFor(dlyFlag, '8').arrivals[0].isDelayed === true, 'isDelayed still comes from dly');
+    assert(withDly.every(b => b.arrivals.every(a => Number.isFinite(a.minutes))), 'Bus minutes are always finite');
     console.log();
 
     console.log('Test 9: parseTrainArrivals with odd payloads');
