@@ -9,3 +9,44 @@ in filename order, one commit each, and moves finished ones to `done/`.
 A good spec says: the goal, what's in and out of scope, behavior including
 edge cases, and how to know it's done. The more `CLAUDE.md` and
 `NIGHT_SHIFT.md` already explain, the shorter a spec can be.
+
+## Projects in the queue (written 2026-12-23)
+
+A merged night deploys to the Pi by itself, so the server must work after
+every single step. If a step cannot be finished, skip the later steps that
+name it under "Needs", and go on with the ones that do not.
+
+### Project A: feeds that cannot hang, lose their cache, or show old minutes (59-65)
+
+Why: the fetch code and the cache chain are copied across the services, and
+the copies share the same faults. The worst one freezes the wall: when the
+connection to BYOS drops in the middle of a reply, the server never fetches a
+screen again until it is restarted.
+
+| step | what | needs |
+| :- | :- | :- |
+| 59 | `http-get.js` with a deadline; TRMNL uses it (the freeze) | - |
+| 60 | weather, transit, Todoist, FitLocal, RSS use it | 59 |
+| 61 | horoscope and Pokemon sprites use it | 59 |
+| 62 | calendar: timeout, one bad event, no address in the log | - |
+| 63 | `feed-cache.js`; Todoist, FitLocal, RSS use it | 59, 60 |
+| 64 | transit, weather, calendar, horoscope use it | 63 |
+| 65 | transit: cached countdowns keep counting down | 64 |
+
+### Project B: tell Brendan when a feed is broken (66-69)
+
+Why: the server watches the Kindle and BYOS, but nothing watches the data. A
+dead token shows old or sample data with no sign of it.
+
+| step | what | needs |
+| :- | :- | :- |
+| 66 | record the state of each feed | 63, 64 |
+| 67 | show it, and each Kindle's last fetch, on `/health` | 66 |
+| 68 | decide when an outage deserves an alert | 66 |
+| 69 | send the Discord message | 67, 68 |
+
+### Single specs (70-74)
+
+Independent of each other and of the projects: 70 optimizer deadline, 71
+weather without a temperature, 72 junk query parameters, 73 one time zone for
+the daily Pokemon, 74 every test file is run.
