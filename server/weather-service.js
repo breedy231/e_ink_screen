@@ -190,18 +190,43 @@ class WeatherService {
     /**
      * Fetch weather data from Open-Meteo API
      */
-    fetchWeatherData() {
-        return new Promise((resolve, reject) => {
-            const url = `https://api.open-meteo.com/v1/forecast?` +
-                `latitude=${this.latitude}&` +
-                `longitude=${this.longitude}&` +
-                `current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&` +
-                `daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise&` +
-                `timezone=${encodeURIComponent(this.timezone)}&` +
-                `temperature_unit=fahrenheit&` +
-                `wind_speed_unit=mph&` +
-                `forecast_days=5`;
+    async fetchWeatherData() {
+        const url = `https://api.open-meteo.com/v1/forecast?` +
+            `latitude=${this.latitude}&` +
+            `longitude=${this.longitude}&` +
+            `current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&` +
+            `daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise&` +
+            `timezone=${encodeURIComponent(this.timezone)}&` +
+            `temperature_unit=fahrenheit&` +
+            `wind_speed_unit=mph&` +
+            `forecast_days=5`;
 
+        const weatherData = await this.httpGetJson(url);
+        this.checkWeatherBody(weatherData);
+        weatherData._source = 'api';
+        weatherData._timestamp = Date.now();
+        return weatherData;
+    }
+
+    /**
+     * Throw unless a parsed reply is usable weather: an object with a `current`
+     * object. Open-Meteo reports bad parameters as a 200 reply such as
+     * {"error":true,"reason":"..."}; without this check that body would be
+     * cached over good data. A missing `daily` or a missing field inside
+     * `current` is fine (the formatter shows placeholders for them).
+     */
+    checkWeatherBody(body) {
+        const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+        if (!isObject(body) || !isObject(body.current)) {
+            throw new Error('Weather API returned no current block');
+        }
+    }
+
+    /**
+     * GET a URL and resolve its parsed JSON body (no source/timestamp yet).
+     */
+    httpGetJson(url) {
+        return new Promise((resolve, reject) => {
             const req = https.get(url, { timeout: this.requestTimeout }, (res) => {
                 // Non-200 bodies are HTML/error JSON — fail as a typed error,
                 // not a JSON parse error
@@ -219,10 +244,7 @@ class WeatherService {
 
                 res.on('end', () => {
                     try {
-                        const weatherData = JSON.parse(data);
-                        weatherData._source = 'api';
-                        weatherData._timestamp = Date.now();
-                        resolve(weatherData);
+                        resolve(JSON.parse(data));
                     } catch (error) {
                         reject(new Error(`Failed to parse weather data: ${error.message}`));
                     }

@@ -226,6 +226,49 @@ async function runTests() {
     }
     console.log();
 
+    // Test 14: the daily seed in selectPokemon is stable across one local day (spec 58)
+    console.log('Test 14: selectPokemon seed is stable within a local day');
+    if (new PokemonSelector({}).getTotalCount() > 0) {
+        const seedRoots = [];
+        // A fresh selector and history file per call, so the "already picked
+        // today" shortcut cannot hide the seed.
+        const pick = (y, m, d, h, min) => {
+            const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pokemon-seed-test-'));
+            seedRoots.push(root);
+            // The holiday lookup uses the selector's time zone while the seed uses the
+            // machine's. Give the selector the machine's zone so both see the same
+            // calendar day on any machine (CI is UTC), keeping this test about the seed.
+            const sel = new PokemonSelector({
+                historyFile: path.join(root, 'history.json'),
+                timezone: Intl.DateTimeFormat().resolvedOptions().timeZone
+            });
+            const log = console.log;
+            console.log = () => {};
+            try { return sel.selectPokemon({ date: new Date(y, m, d, h, min) }); } finally { console.log = log; }
+        };
+        try {
+            const sameDay = (label, y, m, d, times) => {
+                const ids = times.map(([h, min]) => pick(y, m, d, h, min).id);
+                assert(ids.every(id => id === ids[0]),
+                    `${label}: same id at ${times.map(([h, min]) => `${h}:${String(min).padStart(2, '0')}`).join(', ')} (${ids.join(', ')})`);
+            };
+            sameDay('2026-06-10', 2026, 5, 10, [[0, 30], [12, 0], [23, 30]]);
+            sameDay('2026-03-08 (spring forward)', 2026, 2, 8, [[0, 30], [12, 0]]);
+            sameDay('2026-11-01 (fall back)', 2026, 10, 1, [[0, 30], [12, 0]]);
+            sameDay('2026-12-31', 2026, 11, 31, [[0, 30], [12, 0]]);
+            sameDay('2027-01-01', 2027, 0, 1, [[0, 30], [12, 0]]);
+
+            const a = pick(2026, 5, 10, 12, 0);
+            const b = pick(2026, 5, 11, 12, 0);
+            assert(typeof a.id === 'number' && typeof b.id === 'number', 'consecutive days both return a Pokemon with a numeric id');
+        } finally {
+            for (const root of seedRoots) fs.rmSync(root, { recursive: true, force: true });
+        }
+    } else {
+        console.log('  ⚠ Skipping seed test (pokemon-data.json not available)');
+    }
+    console.log();
+
     // Summary
     console.log('═══════════════════════════════════════════\n');
     console.log(`Tests passed: ${testsPassed}`);

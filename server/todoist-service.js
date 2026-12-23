@@ -17,6 +17,7 @@ const { localDateIso } = require('./local-date');
 
 const TODOIST_API_BASE = 'https://api.todoist.com/api/v1';
 const MAX_TASKS = 12;
+const MAX_PAGES = 5;         // pages followed per endpoint via next_cursor
 const WORK_PROJECT = 'Work';
 const WORK_START_HOUR = 9;   // Mon-Fri 9:00-17:00 Central shows only #Work
 const WORK_END_HOUR = 17;
@@ -105,17 +106,37 @@ class TodoistService {
         // Unified v1 API (REST v2 started returning 410 Gone in 2026).
         // Both endpoints wrap payloads in { results, next_cursor }.
         const query = encodeURIComponent('overdue | today');
-        const [tasksResp, projectsResp] = await Promise.all([
-            this.httpGetJson(`/tasks/filter?query=${query}&limit=100`),
-            this.httpGetJson('/projects?limit=200')
+        // Each endpoint follows next_cursor, up to MAX_PAGES pages (so at most
+        // 500 tasks / 1000 projects are counted). The two endpoints run in parallel.
+        const [tasks, projects] = await Promise.all([
+            this.fetchAllPages(`/tasks/filter?query=${query}&limit=100`, '/tasks/filter'),
+            this.fetchAllPages('/projects?limit=200', '/projects')
         ]);
-        // A 200 without a results array is a failed fetch, not "nothing due":
-        // throwing sends getTodoistData() to the cache instead of overwriting it.
-        // A real empty answer ({ results: [] }) is still valid.
-        return {
-            tasks: this.requireResults(tasksResp, '/tasks/filter'),
-            projects: this.requireResults(projectsResp, '/projects')
-        };
+        return { tasks, projects };
+    }
+
+    /**
+     * GET basePath and every following page (next_cursor), concatenating the
+     * `results` arrays. basePath already carries `?`, so the cursor is `&cursor=`.
+     * A bad page (no results array) throws via requireResults: a 200 without a
+     * results array is a failed fetch, not "nothing due", so the whole fetch
+     * falls back to the cache and a half list is never cached. A real empty
+     * answer ({ results: [] }) is still valid.
+     * Hitting MAX_PAGES with a cursor still present keeps what was read and
+     * warns (once per endpoint per fetch).
+     */
+    async fetchAllPages(basePath, endpoint) {
+        const results = [];
+        let urlPath = basePath;
+        for (let page = 1; page <= MAX_PAGES; page++) {
+            const body = await this.httpGetJson(urlPath);
+            results.push(...this.requireResults(body, endpoint));
+            const cursor = body.next_cursor;
+            if (typeof cursor !== 'string' || cursor === '') return results;
+            urlPath = `${basePath}&cursor=${encodeURIComponent(cursor)}`;
+        }
+        console.warn(`Todoist ${endpoint} has more than ${MAX_PAGES} pages; keeping the first ${MAX_PAGES}`);
+        return results;
     }
 
     requireResults(body, endpoint) {

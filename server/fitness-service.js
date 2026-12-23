@@ -125,15 +125,18 @@ class FitnessService {
         ]);
         // A 200 whose body lacks the expected field (or has it in the wrong shape) is a failed fetch: throwing
         // here sends getFitnessData() to the cache, so a good cache is never
-        // overwritten. A real empty answer (`muscles: []`) still passes.
+        // overwritten. A real empty answer (`muscles: []`, `[]` snapshots) still passes.
         requireObject(nutrition, '/goals/daily-nutrition');
         requireObject(recovery, '/recovery-summary');
         if (!Array.isArray(recovery.muscles)) {
             throw new Error('FitLocal /recovery-summary returned no muscles array');
         }
+        if (!Array.isArray(snapshots)) {
+            throw new Error('FitLocal /health-snapshots returned an unexpected body');
+        }
         // Keep only what we render — /health-snapshots is ~350 rows and
         // this raw blob gets cached to disk.
-        const weighted = (Array.isArray(snapshots) ? snapshots : [])
+        const weighted = snapshots
             .filter(r => r && typeof r === 'object' && positiveFiniteNumber(r.bodyWeightKg) !== null)
             .sort((a, b) => String(a.date).localeCompare(String(b.date)));
         const latest = weighted[weighted.length - 1] || null;

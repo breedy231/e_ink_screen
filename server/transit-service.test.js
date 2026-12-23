@@ -6,6 +6,7 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const TransitService = require('./transit-service');
 const STOPS = require('./transit-stops');
@@ -71,12 +72,43 @@ function runOddPayloadTests(service) {
         assert(!threw && allBusStopsPresentAndEmpty(result), `raw is ${label}: every stop present with arrivals: []`);
     }
 
-    // Pins today's behavior on purpose (spec 30): a non-numeric countdown such
-    // as 'DLY' reads as 0 minutes. Not endorsed: see NIGHT_TODOS.md. If fixed, change this on purpose.
-    const unparseable = service.parseBusPredictions({ 'bustime-response': { prd: [{ ...GOOD_BUS, prdctdn: 'soon' }, { ...GOOD_BUS, prdctdn: 'DUE' }] } });
-    assert(busFor(unparseable, '8').arrivals.length === 2 && busFor(unparseable, '8').arrivals.every(a => a.minutes === 0),
-        'An unparseable prdctdn keeps today\'s result (0 minutes) and DUE is 0');
-    assert(unparseable.every(b => b.arrivals.every(a => Number.isFinite(a.minutes))), 'Bus minutes are always finite');
+    // Spec 53: a prediction with no numeric countdown (CTA's 'DLY') is dropped,
+    // not shown as 0 minutes.
+    const minutesFor = prdctdn => {
+        const r = service.parseBusPredictions({ 'bustime-response': { prd: [{ ...GOOD_BUS, prdctdn }] } });
+        return busFor(r, '8').arrivals.map(a => a.minutes);
+    };
+    const withoutCountdown = { ...GOOD_BUS };
+    delete withoutCountdown.prdctdn;
+    assert(JSON.stringify(minutesFor('DUE')) === '[0]', 'DUE is kept as 0 minutes');
+    assert(JSON.stringify(minutesFor('5')) === '[5]', '"5" is kept as 5');
+    assert(JSON.stringify(minutesFor(' 7 ')) === '[7]', '" 7 " (padded) is kept as 7');
+    assert(JSON.stringify(minutesFor('-2')) === '[0]', '"-2" is kept and clamped to 0');
+    assert(JSON.stringify(minutesFor(4)) === '[4]', 'A finite number 4 is kept as 4');
+    assert(JSON.stringify(minutesFor(-3)) === '[0]', 'A negative number clamps to 0');
+    for (const [label, v] of [['DLY', 'DLY'], ['soon', 'soon'], ['empty string', ''], ['null', null], ['NaN', NaN], ['Infinity', Infinity], ['an object', {}], ['"5 min"', '5 min']]) {
+        assert(minutesFor(v).length === 0, `prdctdn ${label} is dropped`);
+    }
+    const missing = service.parseBusPredictions({ 'bustime-response': { prd: [withoutCountdown] } });
+    assert(busFor(missing, '8').arrivals.length === 0, 'A missing prdctdn is dropped');
+
+    const withDly = service.parseBusPredictions({ 'bustime-response': { prd: [
+        { ...GOOD_BUS, prdctdn: '12' },
+        { ...GOOD_BUS, prdctdn: 'DLY', des: 'LATE' },
+        { ...GOOD_BUS, prdctdn: '3' },
+        { ...GOOD_BUS, prdctdn: '20' },
+        { ...GOOD_BUS, prdctdn: '8' }
+    ] } });
+    const kept = busFor(withDly, '8').arrivals;
+    assert(JSON.stringify(kept.map(a => a.minutes)) === '[3,8,12]', 'Four valid rows plus one DLY give the 3 soonest valid rows');
+    assert(!kept.some(a => a.destination === 'LATE'), 'The DLY row never appears');
+
+    const onlyDly = service.parseBusPredictions({ 'bustime-response': { prd: [{ ...GOOD_BUS, prdctdn: 'DLY' }, { ...GOOD_BUS, prdctdn: 'DLY' }] } });
+    assert(allBusStopsPresentAndEmpty(onlyDly), 'Only DLY rows gives arrivals: [] with every stop still present');
+
+    const dlyFlag = service.parseBusPredictions({ 'bustime-response': { prd: [{ ...GOOD_BUS, dly: true, prdctdn: '6' }] } });
+    assert(busFor(dlyFlag, '8').arrivals[0].isDelayed === true, 'isDelayed still comes from dly');
+    assert(withDly.every(b => b.arrivals.every(a => Number.isFinite(a.minutes))), 'Bus minutes are always finite');
     console.log();
 
     console.log('Test 9: parseTrainArrivals with odd payloads');
@@ -171,6 +203,86 @@ function runOddPayloadTests(service) {
     console.log();
 }
 
+function runBadBodyTests(service) {
+    console.log('Test 11: checkBusBody / checkTrainBody / checkAlertsBody');
+    const bus = (inner) => ({ 'bustime-response': inner });
+    for (const [label, body] of [['null', null], ['an array', []], ['{}', {}], ['null bustime-response', bus(null)], ['array bustime-response', bus([])]]) {
+        assert(throws(() => service.checkBusBody(body)), `checkBusBody throws on ${label}`);
+    }
+    assert(throws(() => service.checkBusBody(bus({ error: [{ msg: 'Invalid API access key supplied' }] }))),
+        'Bus body with only a bad-key error throws');
+    assert(throws(() => service.checkBusBody(bus({ error: { msg: 'Invalid API access key supplied' } }))),
+        'Bus body with a single (non-list) bad-key error throws');
+    assert(throws(() => service.checkBusBody(bus({ prd: [], error: [{ msg: 'Invalid API access key supplied' }] }))),
+        'Bus body with an empty prd list and a bad-key error throws');
+    assert(throws(() => service.checkBusBody(bus({ error: [{ msg: 'Transaction limit for current day has been exceeded.' }] }))),
+        'Bus body with only a day-limit error throws');
+    assert(!throws(() => service.checkBusBody(bus({ error: [{ msg: 'No service scheduled' }] }))),
+        'Bus body with only "No service scheduled" passes');
+    assert(!throws(() => service.checkBusBody(bus({ error: [{ msg: 'No arrival times' }] }))),
+        'Bus body with only "No arrival times" passes');
+    assert(!throws(() => service.checkBusBody(bus({ prd: [GOOD_BUS], error: [{ msg: 'Invalid API access key supplied' }] }))),
+        'Bus body with prd and a key error passes (data wins)');
+    assert(!throws(() => service.checkBusBody(loadFixture('bus-predictions.json'))), 'Bus fixture passes');
+    assert(!throws(() => service.checkBusBody(loadFixture('bus-predictions-empty.json'))), 'Empty bus fixture passes');
+
+    for (const [label, body] of [['{}', {}], ['null', null], ['ctatt: null', { ctatt: null }], ['ctatt: []', { ctatt: [] }], ['errCd 101', { ctatt: { errCd: '101' } }], ['numeric errCd 101', { ctatt: { errCd: 101 } }]]) {
+        assert(throws(() => service.checkTrainBody(body)), `checkTrainBody throws on ${label}`);
+    }
+    assert(!throws(() => service.checkTrainBody({ ctatt: { errCd: '0' } })), 'Train body with errCd "0" and no eta passes');
+    assert(!throws(() => service.checkTrainBody({ ctatt: { errCd: 0 } })), 'Train body with numeric errCd 0 passes');
+    assert(!throws(() => service.checkTrainBody(loadFixture('train-arrivals.json'))), 'Train fixture passes');
+    assert(!throws(() => service.checkTrainBody(loadFixture('train-arrivals-empty.json'))), 'Empty train fixture passes');
+
+    for (const [label, body] of [['{}', {}], ['null', null], ['CTAAlerts: null', { CTAAlerts: null }], ['ErrorCode 3', { CTAAlerts: { ErrorCode: '3' } }]]) {
+        assert(throws(() => service.checkAlertsBody(body)), `checkAlertsBody throws on ${label}`);
+    }
+    assert(!throws(() => service.checkAlertsBody({ CTAAlerts: { ErrorCode: '0' } })), 'Alerts body with ErrorCode "0" and no Alert passes');
+    assert(!throws(() => service.checkAlertsBody(loadFixture('alerts.json'))), 'Alerts fixture passes');
+
+    let message = '';
+    try { service.checkBusBody(bus({ error: [{ msg: 'Invalid API access key supplied' }] })); } catch (e) { message = e.message; }
+    assert(/bus/i.test(message), 'Error message names the feed');
+    console.log();
+}
+
+async function runBadBodyEndToEndTests() {
+    console.log('Test 12: a 200 reply with an error body keeps the cache');
+    const badBody = { 'bustime-response': { error: [{ msg: 'Invalid API access key supplied' }] } };
+    const goodCache = { 'bustime-response': { prd: [GOOD_BUS] } };
+    const makeService = (dir) => {
+        const svc = new TransitService({ cacheDir: dir, busApiKey: 'fake-key', trainApiKey: null, cacheTimeout: 60000 });
+        svc.httpGetJson = async (url) => (url.includes('getpredictions') ? badBody : loadFixture('alerts.json'));
+        return svc;
+    };
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    const dirs = [];
+    try {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'transit-badbody-'));
+        dirs.push(dir);
+        const cacheFile = path.join(dir, 'transit_bus_cache.json');
+        fs.writeFileSync(cacheFile, JSON.stringify(goodCache));
+        const old = new Date(Date.now() - 3600 * 1000);
+        fs.utimesSync(cacheFile, old, old);
+        const before = fs.readFileSync(cacheFile, 'utf8');
+        const data = await makeService(dir).getTransitData();
+        assert(data.bus.source === 'expired-cache', 'Bad key body serves the old cache as expired-cache');
+        assert(data.bus.stops.some(s => s.arrivals.length > 0), 'Old cached arrivals are still shown');
+        assert(fs.readFileSync(cacheFile, 'utf8') === before, 'Cache file on disk is unchanged');
+
+        const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'transit-badbody-'));
+        dirs.push(dir2);
+        const data2 = await makeService(dir2).getTransitData();
+        assert(data2.bus.source === 'fixture', 'With no cache, falls back to the fixture');
+        assert(!fs.existsSync(path.join(dir2, 'transit_bus_cache.json')), 'Bad body is not written to the cache');
+    } finally {
+        console.warn = originalWarn;
+        for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+    }
+    console.log();
+}
+
 async function runTests() {
     console.log('\n🧪 Running TransitService Tests\n');
     console.log('═══════════════════════════════════════════\n');
@@ -250,6 +362,9 @@ async function runTests() {
 
     // Tests 8-10: odd CTA payloads (numbered in the order they were added).
     runOddPayloadTests(service);
+
+    runBadBodyTests(service);
+    await runBadBodyEndToEndTests();
 
     // Cleanup test cache dirs
     for (const dir of ['transit-test', 'transit-test-latenight']) {

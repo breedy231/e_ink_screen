@@ -16,7 +16,7 @@ last page.
 
 ## Scope
 
-- In: `server/todoist-service.js`. Add `async fetchAllPages(basePath)` that
+- In: `server/todoist-service.js`. Add `async fetchAllPages(basePath, endpoint)` that
   calls `this.httpGetJson(basePath)`, then while the reply has a non-empty
   string `next_cursor` and fewer than `MAX_PAGES` (new constant, 5) pages were
   read, calls `this.httpGetJson(`${basePath}&cursor=${encodeURIComponent(c)}`)`.

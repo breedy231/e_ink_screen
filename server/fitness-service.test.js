@@ -198,11 +198,55 @@ async function runTests() {
                 `recovery ${label} rejects, naming the endpoint`);
         }
 
-        // Snapshots stay tolerant.
-        v = withBodies({}, { muscles: [] }, { error: 'x' });
-        const tolerant = await rejection(v.svc);
-        assert(tolerant === null, 'non-array /health-snapshots still accepted');
-        assert((await v.svc.fetchAll()).latestSnapshot === null, 'non-array snapshots -> no weight');
+        // Snapshots: a non-array body is a failed fetch; an array (even empty
+        // or all-unusable rows) is a real answer.
+        const cachedWithWeight = {
+            nutrition: { calories: { current: 5, target: 9 } },
+            recovery: { muscles: [{ name: 'Lats', recoveryPct: 80 }] },
+            latestSnapshot: { date: '2026-11-01', bodyWeightKg: 80 }
+        };
+        const snapLongAgo = new Date(Date.now() - 24 * 3600 * 1000);
+        for (const [label, body] of [["{ error: 'x' }", { error: 'x' }], ['null', null], ["'oops'", 'oops']]) {
+            v = withBodies({}, { muscles: [] }, body);
+            const err = await rejection(v.svc);
+            assert(err instanceof Error && err.message === 'FitLocal /health-snapshots returned an unexpected body',
+                `snapshots ${label} rejects, naming the endpoint`);
+
+            v = withBodies({}, { muscles: [] }, body);
+            fs.writeFileSync(v.file, JSON.stringify(cachedWithWeight));
+            fs.utimesSync(v.file, snapLongAgo, snapLongAgo);
+            const before = fs.readFileSync(v.file, 'utf8');
+            res = await v.svc.getFitnessData();
+            assert(res.source === 'expired-cache' && res.weight && res.weight.lb === 176.4,
+                `snapshots ${label} + older cache -> expired-cache keeps the weight`);
+            assert(fs.readFileSync(v.file, 'utf8') === before, `snapshots ${label}: cache file unchanged`);
+
+            v = withBodies({}, { muscles: [] }, body);
+            res = await v.svc.getFitnessData();
+            assert(res.source === 'fixture', `snapshots ${label}, no cache -> fixture`);
+            assert(!fs.existsSync(v.file), `snapshots ${label}, no cache: nothing written`);
+        }
+
+        // [] is a real answer: valid, no weight, cached.
+        v = withBodies({}, { muscles: [] }, []);
+        res = await v.svc.getFitnessData();
+        assert(res.source === 'api' && res.weight === null, 'snapshots [] -> api, no weight');
+        assert(fs.existsSync(v.file) && JSON.parse(fs.readFileSync(v.file, 'utf8')).latestSnapshot === null,
+            'snapshots [] is cached with latestSnapshot null');
+
+        // One good row: unchanged.
+        v = withBodies({}, { muscles: [] }, [{ date: '2026-12-01', bodyWeightKg: 80 }]);
+        fetched = await v.svc.fetchAll();
+        assert(fetched.latestSnapshot.date === '2026-12-01' && fetched.latestSnapshot.bodyWeightKg === 80,
+            'snapshots with one good row -> that row');
+
+        // Rows with no valid weight: valid answer, no weight.
+        v = withBodies({}, { muscles: [] }, [
+            { date: '2026-12-02', bodyWeightKg: 'abc' }, { date: '2026-12-01', bodyWeightKg: 0 }
+        ]);
+        res = await v.svc.getFitnessData();
+        assert(res.source === 'api' && res.weight === null, 'all-unusable rows -> api, no weight');
+        assert(JSON.parse(fs.readFileSync(v.file, 'utf8')).latestSnapshot === null, 'all-unusable rows cached as null');
 
         // Bad 200 body + good older cache -> expired-cache, cache untouched.
         const cachedGood = {

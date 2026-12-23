@@ -25,6 +25,7 @@ function summaryText(summary) {
 // Per repeating event, per expansion window (8 days): hourly is 192, every 30
 // minutes is 384. Anything denser is not a calendar entry anyone reads.
 const MAX_INSTANCES_PER_EVENT = 500;
+const DAY_MS = 24 * 60 * 60 * 1000; // only for sizing a search net, never for date math
 
 class CalendarService {
     constructor(options = {}) {
@@ -138,8 +139,9 @@ class CalendarService {
      *
      * - Events without an RRULE pass through as the same object, in or out of
      *   the window.
-     * - All-day (datetype 'date') repeating events pass through untouched:
-     *   they are expanded by a separate step (spec 51).
+     * - All-day (datetype 'date') repeating events go through
+     *   expandAllDayRepeat (date keys, not instants) and, unlike timed ones,
+     *   include an instance that began before today but still covers it.
      * - A rule that cannot be expanded (runaway rule, broken data), or that
      *   yields more than MAX_INSTANCES_PER_EVENT instances in the window (an
      *   every-5-minutes rule would flood the tile and the cache), is logged
@@ -162,11 +164,15 @@ class CalendarService {
         const to = new Date(windowEnd.getTime() - 1);
         const out = [];
         for (const e of vevents) {
-            if (!e.rrule || e.datetype === 'date') {
+            if (!e.rrule) {
                 out.push(e);
                 continue;
             }
             try {
+                if (e.datetype === 'date') {
+                    out.push(...this.expandAllDayRepeat(e, windowStart, windowEnd));
+                    continue;
+                }
                 const instances = ical.expandRecurringEvent(e, { from, to });
                 if (instances.length > MAX_INSTANCES_PER_EVENT) {
                     throw new Error(`${instances.length} instances in the window (limit ${MAX_INSTANCES_PER_EVENT})`);
@@ -183,6 +189,70 @@ class CalendarService {
                 console.warn(`Calendar: could not expand repeating event "${summaryText(e.summary)}": ${error.message}`);
                 out.push(e);
             }
+        }
+        return out;
+    }
+
+    /**
+     * Pure: one all-day (datetype 'date') repeating VEVENT -> one VEVENT-like
+     * object per occurrence whose date range overlaps the window's dates.
+     * Throws when the rule cannot be expanded; expandRecurring catches that.
+     *
+     * An all-day event is a date, so this works in date keys, not instants.
+     * node-ical walks a DATE-valued DTSTART as local midnight of the process
+     * zone on the right calendar date (checked under UTC, Chicago and Tokyo,
+     * across DST changes), so each occurrence's date is read with the same
+     * local fields mapEvents uses and rebuilt as new Date(y, m, d). Nothing
+     * adds 24 hours.
+     *
+     * The library only returns instances that START inside its from..to. To
+     * catch a multi-day instance that began before today, `from` goes back by
+     * the event's length (plus slack for zone offsets), then instances are
+     * filtered by date: kept when start < windowEnd's date and end > today.
+     * The widened request is only a net; the date test is the truth.
+     */
+    expandAllDayRepeat(e, windowStart, windowEnd) {
+        const todayKey = this.dateKeyInTimezone(windowStart);
+        const endKey = this.dateKeyInTimezone(windowEnd); // exclusive
+        const keyOf = (date) => this.localDateKey(new Date(date));
+        const dayNumber = (key) => {
+            const [y, m, d] = key.split('-').map(Number);
+            return Date.UTC(y, m - 1, d) / DAY_MS; // whole number: UTC has no DST
+        };
+        const midnightOf = (key) => {
+            const [y, m, d] = key.split('-').map(Number);
+            return new Date(y, m - 1, d);
+        };
+
+        const masterStartKey = keyOf(e.start);
+        const masterEnd = e.end == null ? null : new Date(e.end);
+        const masterEndKey = masterEnd && !Number.isNaN(masterEnd.getTime()) ? keyOf(masterEnd) : masterStartKey;
+        const lengthDays = Math.max(1, dayNumber(masterEndKey) - dayNumber(masterStartKey));
+
+        const slackMs = 2 * DAY_MS;
+        const from = new Date(windowStart.getTime() - (lengthDays * DAY_MS + slackMs));
+        const to = new Date(windowEnd.getTime() + slackMs);
+        const instances = ical.expandRecurringEvent(e, { from, to });
+        if (instances.length > MAX_INSTANCES_PER_EVENT) {
+            throw new Error(`${instances.length} instances in the window (limit ${MAX_INSTANCES_PER_EVENT})`);
+        }
+
+        const out = [];
+        for (const inst of instances) {
+            const startKey = keyOf(inst.start);
+            // An override has its own end; with no end (or one not after its start)
+            // it is one day, as RFC 5545 says for a DATE value.
+            let instEndKey = inst.end == null ? null : keyOf(inst.end);
+            if (instEndKey === null || instEndKey <= startKey) {
+                instEndKey = this.addDaysToKey(startKey, lengthDays);
+            }
+            if (!(startKey < endKey && instEndKey > todayKey)) continue;
+
+            const instance = { ...e, summary: inst.summary, start: midnightOf(startKey), end: midnightOf(instEndKey) };
+            delete instance.rrule;
+            delete instance.exdate;
+            delete instance.recurrences;
+            out.push(instance);
         }
         return out;
     }
