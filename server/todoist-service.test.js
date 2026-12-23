@@ -278,6 +278,138 @@ async function runTests() {
         console.warn = origWarn;
     }
 
+    console.log('\nPagination (next_cursor):');
+    {
+        const mk = () => {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'todoist-test-'));
+            return { svc: new TodoistService({ apiToken: 'test-token', cacheDir: dir }), file: path.join(dir, 'todoist_cache.json') };
+        };
+        // Serve pages by cursor; `pages[endpoint]` is an array of { results, next_cursor }
+        // and the cursor value for page i+1 is whatever page i's next_cursor says.
+        const stubPages = (svc, pagesFor) => {
+            const calls = [];
+            const seen = { tasks: 0, projects: 0 };
+            svc.httpGetJson = async (urlPath) => {
+                calls.push(urlPath);
+                const endpoint = urlPath.startsWith('/tasks/filter') ? 'tasks' : 'projects';
+                return pagesFor(endpoint)(seen[endpoint]++, urlPath);
+            };
+            return calls;
+        };
+        const callsFor = (calls, prefix) => calls.filter(c => c.startsWith(prefix));
+        const warns = [];
+        const origWarnP = console.warn;
+        console.warn = (msg) => { warns.push(String(msg)); };
+        try {
+            // One page, next_cursor null: a single call per endpoint, no cursor param
+            let t = mk();
+            let calls = stubPages(t.svc, () => () => ({ results: [{ id: '1' }], next_cursor: null }));
+            let raw = await t.svc.fetchTasksAndProjects();
+            assert(calls.length === 2, 'single page: one call per endpoint');
+            assert(calls.every(c => !c.includes('cursor=')), 'single page: no cursor param sent');
+            assert(raw.tasks.length === 1 && raw.projects.length === 1, 'single page: results unchanged');
+            assert(callsFor(calls, '/tasks/filter')[0].endsWith('&limit=100') && callsFor(calls, '/projects')[0] === '/projects?limit=200', 'limits kept at 100 / 200');
+
+            // Three pages on tasks (cursors need encoding); projects one page
+            t = mk();
+            const taskPages = [
+                { results: [{ id: 't1' }, { id: 't2' }], next_cursor: 'a' },
+                { results: [{ id: 't3' }], next_cursor: 'b encoded/+' },
+                { results: [{ id: 't4' }], next_cursor: null }
+            ];
+            calls = stubPages(t.svc, (endpoint) => (i) =>
+                endpoint === 'tasks' ? taskPages[i] : { results: [{ id: 'p1' }], next_cursor: null });
+            raw = await t.svc.fetchTasksAndProjects();
+            const tc = callsFor(calls, '/tasks/filter');
+            assert(tc.length === 3, 'three pages: three task calls');
+            assert(!tc[0].includes('cursor='), 'three pages: first path has no cursor');
+            assert(typeof tc[1] === 'string' && tc[1].endsWith('&cursor=a'), 'three pages: second path ends &cursor=a');
+            assert(typeof tc[2] === 'string' && tc[2].endsWith('&cursor=b%20encoded%2F%2B'),'three pages: third path has the cursor URL-encoded');
+            assert(raw.tasks.map(x => x.id).join(',') === 't1,t2,t3,t4', 'three pages: results joined in order');
+            assert(callsFor(calls, '/projects').length === 1 && raw.projects.length === 1, 'three pages: projects still one call');
+
+            // Cursors on projects too
+            t = mk();
+            calls = stubPages(t.svc, (endpoint) => (i) =>
+                endpoint === 'projects'
+                    ? { results: [{ id: `p${i}` }], next_cursor: i === 0 ? 'x' : null }
+                    : { results: [], next_cursor: null });
+            raw = await t.svc.fetchTasksAndProjects();
+            assert(callsFor(calls, '/projects').length === 2 && callsFor(calls, '/projects')[1] === '/projects?limit=200&cursor=x', 'projects follow the cursor too');
+            assert(raw.projects.map(x => x.id).join(',') === 'p0,p1', 'projects pages joined');
+
+            // Empty-string / non-string cursor ends paging
+            t = mk();
+            calls = stubPages(t.svc, () => () => ({ results: [{ id: '1' }], next_cursor: '' }));
+            await t.svc.fetchTasksAndProjects();
+            assert(calls.length === 2, 'empty-string cursor stops paging');
+            t = mk();
+            calls = stubPages(t.svc, () => () => ({ results: [{ id: '1' }], next_cursor: 42 }));
+            await t.svc.fetchTasksAndProjects();
+            assert(calls.length === 2, 'non-string cursor stops paging');
+
+            // Endless cursors: capped at 5 pages, one warning
+            t = mk();
+            warns.length = 0;
+            calls = stubPages(t.svc, (endpoint) => (i) =>
+                endpoint === 'tasks'
+                    ? { results: [{ id: `t${i}` }], next_cursor: `c${i}` }
+                    : { results: [{ id: 'p' }], next_cursor: null });
+            raw = await t.svc.fetchTasksAndProjects();
+            assert(callsFor(calls, '/tasks/filter').length === 5, 'endless cursors: stops at 5 task pages');
+            assert(raw.tasks.length === 5, 'endless cursors: 5 pages of results kept');
+            assert(warns.length === 1 && warns[0].includes('/tasks/filter') && !/test-token|Bearer/.test(warns[0]), 'endless cursors: exactly one warning, naming /tasks/filter, no secret in it');
+
+            // Exactly 5 pages, last one has no cursor: no warning
+            t = mk();
+            warns.length = 0;
+            calls = stubPages(t.svc, (endpoint) => (i) =>
+                endpoint === 'tasks'
+                    ? { results: [{ id: `t${i}` }], next_cursor: i < 4 ? `c${i}` : null }
+                    : { results: [], next_cursor: null });
+            raw = await t.svc.fetchTasksAndProjects();
+            assert(callsFor(calls, '/tasks/filter').length === 5 && raw.tasks.length === 5, 'exactly 5 pages: all read');
+            assert(warns.length === 0, 'exactly 5 pages ending in null: no warning');
+
+            // Page 2 is an error body: fetch throws, cache untouched
+            t = mk();
+            stubPages(t.svc, (endpoint) => (i) =>
+                endpoint === 'tasks'
+                    ? (i === 0 ? { results: [{ id: 't1' }], next_cursor: 'a' } : { error: 'x' })
+                    : { results: [], next_cursor: null });
+            let msg = 'no throw';
+            try { await t.svc.fetchTasksAndProjects(); } catch (e) { msg = e.message; }
+            assert(/Todoist \/tasks\/filter returned no results array/.test(msg), 'bad page 2 -> fetch throws');
+            const GOOD_RAW = {
+                tasks: [{ content: 'good-home', project_id: 'h', priority: 1, due: { date: '2026-09-10' } },
+                        { content: 'good-work', project_id: 'w', priority: 1, due: { date: '2026-09-10' } }],
+                projects: [{ id: 'h', name: 'Home' }, { id: 'w', name: 'Work' }]
+            };
+            fs.writeFileSync(t.file, JSON.stringify(GOOD_RAW));
+            const old = new Date(Date.now() - 24 * 3600 * 1000);
+            fs.utimesSync(t.file, old, old);
+            const before = fs.readFileSync(t.file, 'utf8');
+            const r = await t.svc.getTodoistData();
+            assert(r.source === 'expired-cache' && r.tasks.length === 1 && /^good-/.test(r.tasks[0].content), 'bad page 2 -> old cache served');
+            assert(fs.readFileSync(t.file, 'utf8') === before, 'bad page 2 -> cache file unchanged');
+
+            // 150 tasks over two pages: counts reflect all of them
+            t = mk();
+            const mkTasks = (from, n) => Array.from({ length: n }, (_, i) =>
+                ({ content: `task ${from + i}`, project_id: 'h', priority: 1, due: { date: '2026-09-10' } }));
+            calls = stubPages(t.svc, (endpoint) => (i) =>
+                endpoint === 'tasks'
+                    ? (i === 0 ? { results: mkTasks(0, 100), next_cursor: 'n' } : { results: mkTasks(100, 50), next_cursor: null })
+                    : { results: [{ id: 'h', name: 'Home' }], next_cursor: null });
+            raw = await t.svc.fetchTasksAndProjects();
+            const parsed = t.svc.parseTasks(raw, '2026-09-12', PERSONAL_TIME);
+            assert(raw.tasks.length === 150, '150 tasks over two pages all fetched');
+            assert(parsed.counts.total === 150 && parsed.counts.overdue === 150, 'counts reflect all 150 tasks');
+        } finally {
+            console.warn = origWarnP;
+        }
+    }
+
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     if (testsFailed > 0) process.exit(1);
 }
