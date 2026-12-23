@@ -4,7 +4,8 @@
  * Tests for WeatherService: the fallback chain (fresh cache, API, expired
  * cache, mock) and the forecast formatting.
  *
- * Never touches the network: fetchWeatherData() is replaced on each instance.
+ * Never touches the network: fetchWeatherData() (Tests 1-12) or httpGetJson()
+ * (Tests 13-14, so the body check runs) is replaced on each instance.
  * Caches live in temp dirs; the time zone and "now" are explicit.
  * Run with: node weather-service.test.js (from server/)
  */
@@ -376,6 +377,93 @@ async function runTests() {
         svc.saveCachedData(apiData('x'));
         assert(fs.existsSync(svc.getCacheFilePath()), 'the first save creates it');
     }
+
+    // Tests 13-14 stub httpGetJson (the network step), not fetchWeatherData, so
+    // the body check inside fetchWeatherData runs.
+    function makeHttpService(name, http, options = {}) {
+        const svc = new WeatherService({ timezone: TZ, cacheDir: tempDir(name), ...options });
+        const calls = { n: 0 };
+        svc.httpGetJson = async (url) => {
+            calls.n++;
+            calls.url = url;
+            return http();
+        };
+        return { svc, calls };
+    }
+    const throwsNoCurrent = (svc, body) => {
+        try {
+            svc.checkWeatherBody(body);
+            return false;
+        } catch (e) {
+            return e.message === 'Weather API returned no current block';
+        }
+    };
+
+    console.log('\nTest 13: checkWeatherBody accepts only a body with a current object');
+    {
+        const { svc } = makeHttpService('check', async () => ({}));
+        for (const [label, body] of [
+            ['null', null], ['[]', []], ['{}', {}], ['{ error: true }', { error: true, reason: 'bad' }],
+            ['{ current: null }', { current: null }], ['{ current: [] }', { current: [] }],
+            ['a string', 'oops'], ['{ current: 5 }', { current: 5 }]
+        ]) {
+            assert(throwsNoCurrent(svc, body), `${label} throws "no current block"`);
+        }
+        let ok = true;
+        try {
+            svc.checkWeatherBody({ current: {} });
+            svc.checkWeatherBody({ current: { weather_code: 1 }, daily: { time: [] } });
+        } catch (e) {
+            ok = false;
+        }
+        assert(ok, 'current: {} with no daily passes');
+    }
+
+    console.log('\nTest 14: a 200 reply with no current block keeps the cache');
+    await quietly(async () => {
+        {
+            const { svc, calls } = makeHttpService('bad-expired', async () => ({}), { cacheTimeout: 60000 });
+            const file = writeCache(svc, apiData('old'), 61000);
+            const before = fs.readFileSync(file, 'utf8');
+            const data = await svc.getWeatherData();
+            assertEquals(calls.n, 1, 'httpGetJson was called');
+            assertEquals(data._source, 'cache_expired', '{} body: source is cache_expired');
+            assertEquals(data.marker, 'old', 'the old data is returned');
+            assertEquals(fs.readFileSync(file, 'utf8'), before, 'and the cache file is unchanged');
+        }
+        {
+            const { svc, calls } = makeHttpService('bad-none', async () => ({ error: true, reason: 'bad parameter' }));
+            const data = await svc.getWeatherData();
+            assertEquals(calls.n, 1, 'httpGetJson was called');
+            assertEquals(data._source, 'mock_fallback', 'error body, no cache: source is mock_fallback');
+            assert(typeof data._error === 'string' && data._error.includes('no current block'), '_error names the reason');
+            assert(!fs.existsSync(svc.getCacheFilePath()), 'nothing is written to the cache');
+            assert(svc.formatWeatherForDashboard(data).current.temperature !== 'N/A', 'and the screen has a temperature');
+        }
+        {
+            const { svc, calls } = makeHttpService('good', async () => ({ current: { temperature_2m: 61.2, weather_code: 1 } }));
+            const data = await svc.getWeatherData();
+            assertEquals(calls.n, 1, 'httpGetJson was called');
+            assertEquals(data._source, 'api', 'a good body: source is api');
+            assert(typeof data._timestamp === 'number', 'it is stamped');
+            assert(calls.url.startsWith('https://api.open-meteo.com/v1/forecast?'), 'the URL is still built by fetchWeatherData');
+            const cached = JSON.parse(fs.readFileSync(svc.getCacheFilePath(), 'utf8'));
+            assertEquals(cached.current.temperature_2m, 61.2, 'and it is cached');
+        }
+        {
+            const { svc, calls } = makeHttpService('rejects', boom, { cacheTimeout: 60000 });
+            const file = writeCache(svc, apiData('old'), 61000);
+            const before = fs.readFileSync(file, 'utf8');
+            const data = await svc.getWeatherData();
+            assertEquals(calls.n, 1, 'httpGetJson was called');
+            assertEquals(data._source, 'cache_expired', 'a rejection: source is cache_expired');
+            assertEquals(fs.readFileSync(file, 'utf8'), before, 'and the cache file is unchanged');
+            const none = makeHttpService('rejects-none', boom).svc;
+            const fallback = await none.getWeatherData();
+            assertEquals(fallback._source, 'mock_fallback', 'a rejection with no cache: mock_fallback');
+            assert(!fs.existsSync(none.getCacheFilePath()), 'nothing is written to the cache');
+        }
+    });
 
     console.log(`\n${testsPassed} passed, ${testsFailed} failed`);
     process.exitCode = testsFailed > 0 ? 1 : 0;
