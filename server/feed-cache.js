@@ -18,11 +18,13 @@ class FeedCache {
      * @param {string} options.label  names the feed in log lines ("Todoist")
      * @param {string} options.file   absolute path of the cache file
      * @param {number} options.ttlMs  how long a cache file counts as fresh
+     * @param {number} [options.indent]  JSON indent for the file (default: compact)
      */
-    constructor({ label, file, ttlMs }) {
+    constructor({ label, file, ttlMs, indent }) {
         this.label = label;
         this.file = file;
         this.ttlMs = ttlMs;
+        this.indent = indent;
         // The shared live fetch while one is running (see loadFeed).
         this.inflight = null;
     }
@@ -58,7 +60,7 @@ class FeedCache {
             // fsync before the rename, so a power cut leaves the old file or the new one.
             const fd = fs.openSync(tmp, 'w');
             try {
-                fs.writeSync(fd, JSON.stringify(data));
+                fs.writeFileSync(fd, JSON.stringify(data, null, this.indent)); // loops until every byte is written
                 fs.fsyncSync(fd);
             } finally {
                 fs.closeSync(fd);
@@ -156,9 +158,9 @@ async function loadFeed({ cache, fetch, parse, checkCached }) {
 }
 
 /** `current` if it still matches file and TTL, else a new FeedCache (tests change cacheDir/TTL after construction). */
-function feedCacheFor(current, { label, file, ttlMs }) {
-    if (current && current.file === file && current.ttlMs === ttlMs) return current;
-    return new FeedCache({ label, file, ttlMs });
+function feedCacheFor(current, { label, file, ttlMs, indent }) {
+    if (current && current.file === file && current.ttlMs === ttlMs && current.indent === indent) return current;
+    return new FeedCache({ label, file, ttlMs, indent });
 }
 
 module.exports = { FeedCache, loadFeed, feedCacheFor };

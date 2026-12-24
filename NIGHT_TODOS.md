@@ -8,4 +8,3 @@
 server/pokemon-service.js:108 raw sprite file name ignores spriteType, so switching pixel/artwork reuses the wrong raw file (and the optimized one)
 server/pokemon-service.js:~182 optimizeForEink builds a shell string for exec; execFile would let the 30s timeout kill Python itself, not just sh
 server/http-get.js redirect: an https-to-http downgrade is followed (only the configurable horoscope feed URL could hit it)
-- server/transit-service.js: still has its own `tryParse` and cache/expired-cache chain (out of scope for spec 63; move onto feed-cache.js)

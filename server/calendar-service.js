@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 const ical = require('node-ical');
-const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const { feedCacheFor, loadFeed } = require('./feed-cache');
 
 /**
  * Calendar Service Module using iCal
@@ -54,48 +54,37 @@ class CalendarService {
         this.cacheTimeout = options.cacheTimeout || 15 * 60 * 1000; // 15 minutes
         this.mockData = options.mockData || false;
         // Whole-request cap (connect, headers and body) for the calendar fetch.
+        this.feed = null; // FeedCache, see feedCache()
         this.requestTimeout = options.requestTimeout || 20 * 1000;
 
-        // The cache folder is created on first write (ensureCacheDir), not here,
+        // The cache folder is created on first write (FeedCache.write), not here,
         // so constructing a service touches nothing on disk.
-    }
-
-    /** Create the cache folder right before a write; constructors never do. */
-    ensureCacheDir() {
-        fs.mkdirSync(this.cacheDir, { recursive: true });
     }
 
     getCacheFilePath() {
         return path.join(this.cacheDir, 'calendar_cache.json');
     }
 
+    /** The shared cache + fallback chain's cache object; rebuilt if the path or TTL changed. */
+    feedCache() {
+        this.feed = feedCacheFor(this.feed, {
+            label: 'Calendar',
+            file: this.getCacheFilePath(),
+            ttlMs: this.cacheTimeout
+        });
+        return this.feed;
+    }
+
     isCacheValid() {
-        try {
-            const cacheFile = this.getCacheFilePath();
-            if (!fs.existsSync(cacheFile)) return false;
-            const stat = fs.statSync(cacheFile);
-            return (Date.now() - stat.mtimeMs) < this.cacheTimeout;
-        } catch (error) {
-            return false;
-        }
+        return this.feedCache().isFresh();
     }
 
     loadCachedData() {
-        try {
-            const data = fs.readFileSync(this.getCacheFilePath(), 'utf8');
-            return JSON.parse(data);
-        } catch (error) {
-            return null;
-        }
+        return this.feedCache().read();
     }
 
     saveCachedData(data) {
-        try {
-            this.ensureCacheDir();
-            fs.writeFileSync(this.getCacheFilePath(), JSON.stringify(data));
-        } catch (error) {
-            console.warn(`Failed to save calendar cache: ${error.message}`);
-        }
+        return this.feedCache().write(data);
     }
 
     getMockCalendarData() {
@@ -365,32 +354,29 @@ class CalendarService {
             return this.getEmptyCalendarData();
         }
 
-        // Check cache first
-        if (this.isCacheValid()) {
-            const cachedData = this.loadCachedData();
-            if (cachedData) {
-                cachedData._source = 'cache';
-                return cachedData;
+        // Fresh cache -> live fetch -> expired cache (feed-cache.js); each caller
+        // gets its own copy, so setting _source on one cannot touch another.
+        const { value, source } = await loadFeed({
+            cache: this.feedCache(),
+            fetch: () => this.fetchCalendarData(),
+            parse: (raw) => structuredClone(raw),
+            checkCached: (raw) => {
+                if (!raw || typeof raw !== 'object' || !Array.isArray(raw.events)) {
+                    throw new Error('no events list');
+                }
+                // formatForDashboard reads event.start on every entry.
+                if (!raw.events.every(e => e !== null && typeof e === 'object' && typeof e.start === 'string')) {
+                    throw new Error('an event has no start');
+                }
             }
+        });
+        if (value) {
+            value._source = source;
+            return value;
         }
 
-        try {
-            const data = await this.fetchCalendarData();
-            this.saveCachedData(data);
-            return data;
-        } catch (error) {
-            console.warn(`Calendar API failed: ${error.message}`);
-
-            // Try expired cache
-            const cachedData = this.loadCachedData();
-            if (cachedData) {
-                cachedData._source = 'expired-cache';
-                return cachedData;
-            }
-
-            // Fall back to mock
-            return { _source: 'mock', ...this.getMockCalendarData() };
-        }
+        // Fall back to mock
+        return { _source: 'mock', ...this.getMockCalendarData() };
     }
 
     /** "YYYY-MM-DD" of an instant as seen on the wall clock in this.timezone. */

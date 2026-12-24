@@ -465,6 +465,61 @@ async function runTests() {
         }
     });
 
+    console.log('\nShared cache chain (feed-cache.js):');
+    await quietly(async () => {
+        {
+            const { svc } = makeService('torn', boom);
+            const file = writeCache(svc, '{"current": {"temperature_2m": 5');
+            const { svc: bare } = makeService('torn-bare', boom);
+            const a = await svc.getWeatherData();
+            const b = await bare.getWeatherData();
+            assertEquals(a._source, 'mock_fallback', 'torn cache file + failed fetch: mock_fallback');
+            assertEquals(b._source, a._source, 'same as no cache at all');
+            assertEquals(a._error, 'network down', 'with the _error of the failed fetch');
+            assert(fs.existsSync(file), 'the torn file is left alone');
+        }
+        {
+            const { svc } = makeService('tmp', async () => apiData('x'));
+            await svc.getWeatherData();
+            const file = svc.getCacheFilePath();
+            assert(fs.existsSync(file) && !fs.existsSync(`${file}.tmp`), 'write leaves no .tmp file');
+            assert(fs.readFileSync(file, 'utf8').startsWith('{\n  "current"'), 'the file is still indented by 2');
+        }
+        {
+            const { svc, calls } = makeService('empty-ok', async () => apiData('live'));
+            writeCache(svc, {});
+            const data = await svc.getWeatherData();
+            assertEquals(data._source, 'api', 'fresh {} cache + working fetch: api');
+            assertEquals(calls.n, 1, 'the fetch ran once');
+        }
+        {
+            const { svc } = makeService('empty-fail', boom);
+            writeCache(svc, {});
+            const data = await svc.getWeatherData();
+            assertEquals(data._source, 'mock_fallback', 'fresh {} cache + failed fetch: mock_fallback');
+        }
+        {
+            const { svc, calls } = makeService('two', async () => {
+                await new Promise(resolve => setTimeout(resolve, 20));
+                return apiData('shared');
+            });
+            const [a, b] = await Promise.all([svc.getWeatherData(), svc.getWeatherData()]);
+            assertEquals(calls.n, 1, '2 calls at once: one fetch');
+            assert(a !== b && a.current !== b.current, 'each caller gets its own object');
+            a._source = 'changed';
+            a.current.temperature_2m = 99;
+            assertEquals(b._source, 'api', "changing one's _source leaves the other alone");
+            assertEquals(b.current.temperature_2m, 50, "and so does changing a nested value");
+        }
+        {
+            const { svc } = makeService('labels', boom, { cacheTimeout: 60000 });
+            writeCache(svc, apiData('c'));
+            assertEquals((await svc.getWeatherData())._source, 'cache', 'fresh cache: cache');
+            writeCache(svc, apiData('c'), 61000);
+            assertEquals((await svc.getWeatherData())._source, 'cache_expired', 'old cache + failed fetch: cache_expired');
+        }
+    });
+
     console.log(`\n${testsPassed} passed, ${testsFailed} failed`);
     process.exitCode = testsFailed > 0 ? 1 : 0;
 }

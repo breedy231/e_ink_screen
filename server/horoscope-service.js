@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./config');
 const { httpGet } = require('./http-get');
+const { feedCacheFor } = require('./feed-cache');
 
 /**
  * Horoscope Service Module — the Chicago Sun-Times' daily Georgia Nicols
@@ -102,38 +103,29 @@ class HoroscopeService {
         // Last live attempt that did NOT yield today's column. Throttles
         // re-fetching a ~1 MB feed on every BYOS poll while the item is late.
         this._lastMissAt = 0;
+        this.feed = null; // FeedCache, see feedCache()
 
-        // The cache folder is created on first write (ensureCacheDir), not here,
+        // The cache folder is created on first write (FeedCache.write), not here,
         // so constructing a service touches nothing on disk.
-    }
-
-    /** Create the cache folder right before a write; constructors never do. */
-    ensureCacheDir() {
-        fs.mkdirSync(this.cacheDir, { recursive: true });
     }
 
     getCacheFilePath() {
         return path.join(this.cacheDir, 'horoscope_cache.json');
     }
 
+    /** Cache file access only: freshness here is by date, so loadFeed does not fit. */
+    feedCache() {
+        // ttlMs is unused: freshness here is by date, so isFresh() is never called.
+        this.feed = feedCacheFor(this.feed, { label: 'Horoscope', file: this.getCacheFilePath(), ttlMs: 0 });
+        return this.feed;
+    }
+
     loadCachedData() {
-        try {
-            return JSON.parse(fs.readFileSync(this.getCacheFilePath(), 'utf8'));
-        } catch (error) {
-            return null;
-        }
+        return this.feedCache().read();
     }
 
     saveCachedData(data) {
-        // Temp + rename: a torn write must not fall through to the fixture.
-        const file = this.getCacheFilePath();
-        try {
-            this.ensureCacheDir();
-            fs.writeFileSync(`${file}.tmp`, JSON.stringify(data));
-            fs.renameSync(`${file}.tmp`, file);
-        } catch (error) {
-            console.warn(`Failed to save horoscope cache: ${error.message}`);
-        }
+        return this.feedCache().write(data);
     }
 
     loadFixtureFeed() {

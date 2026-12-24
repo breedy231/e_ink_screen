@@ -1070,6 +1070,88 @@ async function main() {
         }
     }
 
+    console.log('\nShared cache chain (feed-cache.js):');
+    {
+        const goodEvent = ev('x', '2026-10-16T10:00:00-05:00', '2026-10-16T11:00:00-05:00');
+        const write = (svc, content) => {
+            fs.mkdirSync(svc.cacheDir, { recursive: true });
+            fs.writeFileSync(svc.getCacheFilePath(), typeof content === 'string' ? content : JSON.stringify(content));
+        };
+
+        // Torn file, fetch fails: same as no cache, no throw.
+        const torn = makeService();
+        write(torn, '{"events": [{"summary": "x');
+        torn.fetchCalendarData = async () => { throw new Error('network down'); };
+        const bare = makeService();
+        bare.fetchCalendarData = torn.fetchCalendarData;
+        const a = await quietly(() => torn.getCalendarData());
+        const b = await quietly(() => bare.getCalendarData());
+        assertEquals(a._source, 'mock', 'torn cache file + failed fetch: mock events');
+        check(JSON.stringify(a.today) === JSON.stringify(b.today), 'same as no cache at all');
+
+        // No .tmp after a write; file name unchanged.
+        const writer = makeService();
+        writer.fetchCalendarData = async () => input([goodEvent]);
+        const wrote = await writer.getCalendarData();
+        assertEquals(wrote._source, 'api', 'a working fetch is labelled api');
+        const file = writer.getCacheFilePath();
+        check(path.basename(file) === 'calendar_cache.json' && fs.existsSync(file) && !fs.existsSync(`${file}.tmp`),
+            'cache written under the same name, no .tmp left');
+
+        // 3 calls at once, cold cache: one fetch.
+        const three = makeService();
+        let fetches = 0;
+        three.fetchCalendarData = async () => {
+            fetches++;
+            await new Promise(resolve => setTimeout(resolve, 20));
+            return input([goodEvent]);
+        };
+        const all = await Promise.all([three.getCalendarData(), three.getCalendarData(), three.getCalendarData()]);
+        assertEquals(fetches, 1, '3 calls at once: one fetch');
+        check(new Set(all).size === 3 && all.every(d => d._source === 'api'), 'each gets its own object, all api');
+        all[0]._source = 'changed';
+        assertEquals(all[1]._source, 'api', "changing one's _source leaves the others alone");
+
+        // Fresh {} cache.
+        const emptyOk = makeService();
+        write(emptyOk, {});
+        emptyOk.fetchCalendarData = async () => input([goodEvent]);
+        assertEquals((await emptyOk.getCalendarData())._source, 'api', 'fresh {} cache + working fetch: api');
+
+        const emptyFail = makeService();
+        write(emptyFail, {});
+        emptyFail.fetchCalendarData = async () => { throw new Error('network down'); };
+        let formatted = null;
+        let threw = false;
+        try {
+            formatted = await quietly(() => emptyFail.getFormattedCalendar(NOW));
+        } catch (error) {
+            threw = true;
+        }
+        check(!threw && formatted && Array.isArray(formatted.today), 'fresh {} cache + failed fetch: getFormattedCalendar does not throw');
+        // Current behavior, not a decision: see Specs/draft-calendar-failure-fallback.md.
+        assertEquals(formatted && formatted.source, 'mock', 'and shows the mock events (open question, unchanged)');
+
+        // A cache with a bad entry is refused too (formatForDashboard reads event.start).
+        for (const bad of [{ events: [null] }, { events: ['x'] }, { events: [{ summary: 'no start' }] }]) {
+            const svc = makeService();
+            write(svc, bad);
+            svc.fetchCalendarData = async () => { throw new Error('network down'); };
+            let ok = true;
+            try { await quietly(() => svc.getFormattedCalendar(NOW)); } catch (error) { ok = false; }
+            check(ok, `cache ${JSON.stringify(bad)} + failed fetch: getFormattedCalendar does not throw`);
+        }
+
+        // Labels for a good cache.
+        const good = makeService();
+        write(good, input([goodEvent]));
+        good.fetchCalendarData = async () => { throw new Error('network down'); };
+        assertEquals((await good.getCalendarData())._source, 'cache', 'fresh good cache: cache');
+        const when = new Date(Date.now() - 3600000);
+        fs.utimesSync(good.getCacheFilePath(), when, when);
+        assertEquals((await quietly(() => good.getCalendarData()))._source, 'expired-cache', 'old good cache + failed fetch: expired-cache');
+    }
+
 }
 
 main().then(() => {

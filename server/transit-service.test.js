@@ -365,6 +365,7 @@ async function runTests() {
 
     runBadBodyTests(service);
     await runBadBodyEndToEndTests();
+    await runSharedCacheTests();
 
     // Cleanup test cache dirs
     for (const dir of ['transit-test', 'transit-test-latenight']) {
@@ -375,6 +376,113 @@ async function runTests() {
     console.log('═══════════════════════════════════════════');
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     if (testsFailed > 0) process.exit(1);
+}
+
+// ---- spec 64: shared cache chain (feed-cache.js) ----
+async function runSharedCacheTests() {
+    console.log('Shared cache chain (feed-cache.js):');
+    const quiet = async (fn) => {
+        const warn = console.warn;
+        console.warn = () => {};
+        try { return await fn(); } finally { console.warn = warn; }
+    };
+    const newDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'transit-shared-'));
+    const dirs = [];
+    const make = (options = {}) => {
+        const dir = newDir();
+        dirs.push(dir);
+        return new TransitService({ cacheDir: dir, busApiKey: 'fake-key', trainApiKey: 'fake-key', cacheTimeout: 60000, ...options });
+    };
+    const fail = () => Promise.reject(new Error('network down'));
+    const busBody = loadFixture('bus-predictions.json');
+
+    // Torn cache file, fetch fails: same result as no cache, no throw.
+    {
+        const torn = make();
+        fs.writeFileSync(torn.getCacheFilePath('bus'), '{"bustime-response": {"prd": [');
+        const bare = make();
+        const a = await quiet(() => torn.fetchWithFallback('bus', fail, 'bus-predictions.json'));
+        const b = await quiet(() => bare.fetchWithFallback('bus', fail, 'bus-predictions.json'));
+        assert(a._source === 'fixture' && b._source === 'fixture', 'torn cache file + failed fetch -> fixture, same as no cache');
+        assert(JSON.stringify(a) === JSON.stringify(b), 'and the same result');
+    }
+
+    // Write leaves no .tmp; file name unchanged.
+    {
+        const svc = make();
+        await svc.fetchWithFallback('bus', async () => busBody, 'bus-predictions.json');
+        const file = svc.getCacheFilePath('bus');
+        assert(path.basename(file) === 'transit_bus_cache.json' && fs.existsSync(file), 'cache file keeps its name');
+        assert(!fs.existsSync(`${file}.tmp`), 'no temp file left behind');
+    }
+
+    // 3 calls at once, cold cache: one fetch per source.
+    {
+        const svc = make();
+        const counts = { bus: 0, train: 0, alerts: 0 };
+        const slow = (name, body) => async () => {
+            counts[name]++;
+            await new Promise(resolve => setTimeout(resolve, 20));
+            return body;
+        };
+        svc.fetchBusPredictions = slow('bus', busBody);
+        svc.fetchTrainArrivals = slow('train', loadFixture('train-arrivals.json'));
+        svc.fetchAlerts = slow('alerts', loadFixture('alerts.json'));
+        const three = await Promise.all([svc.getTransitData(), svc.getTransitData(), svc.getTransitData()]);
+        assert(counts.bus === 1 && counts.train === 1 && counts.alerts === 1, '3 calls at once: one fetch per source');
+        assert(three.every(d => d.bus.source === 'api' && d.rail.source === 'api'), 'all 3 calls get the live result');
+        assert(new Set(three).size === 3, 'each call gets its own result object');
+    }
+
+    // _ageMs and _source for each branch; /api/transit output has no _ageMs.
+    {
+        const svc = make();
+        const api = await svc.fetchWithFallback('bus', async () => busBody, 'bus-predictions.json');
+        assert(api._source === 'api' && api._ageMs === 0, 'api: _ageMs is 0');
+        const cached = await svc.fetchWithFallback('bus', fail, 'bus-predictions.json');
+        assert(cached._source === 'cache' && cached._ageMs >= 0 && cached._ageMs < 5000, 'cache: _ageMs is the file age');
+        const when = new Date(Date.now() - 120000);
+        fs.utimesSync(svc.getCacheFilePath('bus'), when, when);
+        const expired = await quiet(() => svc.fetchWithFallback('bus', fail, 'bus-predictions.json'));
+        assert(expired._source === 'expired-cache' && expired._ageMs >= 119000 && expired._ageMs < 130000, 'expired-cache: _ageMs is the file age');
+        const fixture = await quiet(() => make().fetchWithFallback('bus', fail, 'bus-predictions.json'));
+        assert(fixture._source === 'fixture' && fixture._ageMs === 0, 'fixture: _ageMs is 0');
+        const forced = make({ useFixtures: true });
+        const f2 = await forced.fetchWithFallback('bus', async () => busBody, 'bus-predictions.json');
+        assert(f2._source === 'fixture' && !fs.existsSync(forced.getCacheFilePath('bus')), 'useFixtures never touches the cache');
+
+        const out = await quiet(() => svc.getTransitData());
+        assert(!JSON.stringify(out).includes('_ageMs'), '_ageMs does not reach the getTransitData output');
+        assert(['rail', 'bus', 'alerts', 'hasAnyArrivals', '_timestamp'].join() === Object.keys(out).join(), 'getTransitData has the same keys as before');
+    }
+
+    // A cache file that is JSON but not that source's reply is refused (all 3 sources).
+    {
+        for (const [source, fixtureName, fetchFn] of [
+            ['bus', 'bus-predictions.json', async () => busBody],
+            ['train', 'train-arrivals.json', async () => loadFixture('train-arrivals.json')],
+            ['alerts', 'alerts.json', async () => loadFixture('alerts.json')]
+        ]) {
+            const svc = make();
+            fs.writeFileSync(svc.getCacheFilePath(source), '{}');
+            const live = await svc.fetchWithFallback(source, fetchFn, fixtureName);
+            assert(live._source === 'api', `${source}: fresh {} cache + working fetch -> api`);
+            const dead = make();
+            fs.writeFileSync(dead.getCacheFilePath(source), '{}');
+            const down = await quiet(() => dead.fetchWithFallback(source, fail, fixtureName));
+            assert(down._source === 'fixture', `${source}: fresh {} cache + failed fetch -> fixture`);
+        }
+    }
+
+    // The old public methods still work.
+    {
+        const svc = make();
+        assert(svc.isCacheValid('alerts') === false && svc.loadCachedData('alerts') === null, 'no file: not valid, null');
+        svc.saveCachedData('alerts', { a: 1 });
+        assert(svc.isCacheValid('alerts') === true && svc.loadCachedData('alerts').a === 1, 'save then load round-trips');
+    }
+    for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+    console.log();
 }
 
 runTests().catch(error => {

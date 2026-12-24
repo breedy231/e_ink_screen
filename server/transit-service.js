@@ -4,6 +4,7 @@ const { httpGetJson } = require('./http-get');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const { feedCacheFor, loadFeed } = require('./feed-cache');
 const STOPS = require('./transit-stops');
 
 /**
@@ -56,14 +57,10 @@ class TransitService {
         this.cacheTimeout = options.cacheTimeout || config.TRANSIT_CACHE_TTL_MS;
         this.requestTimeout = options.requestTimeout || 15000;
         this.useFixtures = options.useFixtures || false; // force fixtures even if keys are set (tests/preview)
+        this.feeds = {}; // one FeedCache per source, see feedCache()
 
-        // The cache folder is created on first write (ensureCacheDir), not here,
+        // The cache folder is created on first write (FeedCache.write), not here,
         // so constructing a service touches nothing on disk.
-    }
-
-    /** Create the cache folder right before a write; constructors never do. */
-    ensureCacheDir() {
-        fs.mkdirSync(this.cacheDir, { recursive: true });
     }
 
     // ---- cache helpers (one file per source) ----
@@ -72,30 +69,26 @@ class TransitService {
         return path.join(this.cacheDir, `transit_${sourceName}_cache.json`);
     }
 
+    /** The shared cache + fallback chain's cache object for one source; rebuilt if the path or TTL changed. */
+    feedCache(sourceName) {
+        this.feeds[sourceName] = feedCacheFor(this.feeds[sourceName], {
+            label: `Transit ${sourceName}`,
+            file: this.getCacheFilePath(sourceName),
+            ttlMs: this.cacheTimeout
+        });
+        return this.feeds[sourceName];
+    }
+
     isCacheValid(sourceName) {
-        try {
-            const stat = fs.statSync(this.getCacheFilePath(sourceName));
-            return (Date.now() - stat.mtimeMs) < this.cacheTimeout;
-        } catch (error) {
-            return false;
-        }
+        return this.feedCache(sourceName).isFresh();
     }
 
     loadCachedData(sourceName) {
-        try {
-            return JSON.parse(fs.readFileSync(this.getCacheFilePath(sourceName), 'utf8'));
-        } catch (error) {
-            return null;
-        }
+        return this.feedCache(sourceName).read();
     }
 
     saveCachedData(sourceName, data) {
-        try {
-            this.ensureCacheDir();
-            fs.writeFileSync(this.getCacheFilePath(sourceName), JSON.stringify(data));
-        } catch (error) {
-            console.warn(`Failed to save transit ${sourceName} cache: ${error.message}`);
-        }
+        return this.feedCache(sourceName).write(data);
     }
 
     loadFixture(fileName) {
@@ -104,32 +97,28 @@ class TransitService {
     }
 
     /**
-     * Shared cache + fallback chain for one source: live fetch (if
-     * possible) -> cache -> expired cache -> fixture. `fetchFn` returning
-     * null means "not configured" and skips straight past the live attempt.
+     * Shared cache + fallback chain for one source (feed-cache.js): cache ->
+     * live fetch -> expired cache -> fixture. `fetchFn` returning null means
+     * "not configured" and skips straight past the live attempt. Also returns
+     * `_ageMs`: the cache file's age (0 for a live reply or a fixture).
      */
     async fetchWithFallback(sourceName, fetchFn, fixtureFileName) {
-        if (!this.useFixtures && this.isCacheValid(sourceName)) {
-            const cached = this.loadCachedData(sourceName);
-            if (cached) return { ...cached, _source: 'cache' };
-        }
-
         if (!this.useFixtures) {
-            try {
-                const data = await fetchFn();
-                if (data) {
-                    this.saveCachedData(sourceName, data);
-                    return { ...data, _source: 'api' };
+            const { value, source, ageMs } = await loadFeed({
+                cache: this.feedCache(sourceName),
+                fetch: fetchFn,
+                // A cache file that is JSON but not this source's reply (an old {})
+                // would show no buses/trains for a whole TTL: refuse it.
+                checkCached: (raw) => this.checkBody(sourceName, raw),
+                parse: (raw) => {
+                    if (!isPlainObject(raw)) throw new Error('not an object');
+                    return structuredClone(raw); // callers sharing one fetch must not share nested arrays
                 }
-            } catch (error) {
-                console.warn(`Transit ${sourceName} API failed: ${error.message}`);
-            }
-
-            const expired = this.loadCachedData(sourceName);
-            if (expired) return { ...expired, _source: 'expired-cache' };
+            });
+            if (value) return { ...value, _source: source, _ageMs: ageMs };
         }
 
-        return { ...this.loadFixture(fixtureFileName), _source: 'fixture' };
+        return { ...this.loadFixture(fixtureFileName), _source: 'fixture', _ageMs: 0 };
     }
 
     // ---- HTTP fetchers ----
@@ -165,6 +154,16 @@ class TransitService {
     // 200 reply. Each check throws on one, so fetchWithFallback keeps the old
     // cache instead of overwriting it with "no buses, no trains". Messages
     // name the feed only: never the key or the request URL.
+
+    /** Run the check for one source ('bus', 'train', 'alerts'); unknown sources pass. */
+    checkBody(sourceName, body) {
+        const check = {
+            bus: (b) => this.checkBusBody(b),
+            train: (b) => this.checkTrainBody(b),
+            alerts: (b) => this.checkAlertsBody(b)
+        }[sourceName];
+        if (check) check(body);
+    }
 
     checkBusBody(body) {
         const resp = body && body['bustime-response'];

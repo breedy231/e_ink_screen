@@ -76,9 +76,13 @@ patterns reappear. See `SECURITY_ROTATION.md`.
 
 1. **Service** (if it needs data): `server/<thing>-service.js` following
    `calendar-service.js` — constructor takes options with `config.js`
-   defaults, file cache under `cache/` (create the folder in an `ensureCacheDir()`
-   right before the first write, never in the constructor), graceful fallback chain
-   (API → cache → expired cache → empty/mock).
+   defaults. Fetch through `http-get.js` (`httpGetJson`: whole-reply deadline,
+   so a cut reply cannot hang the poll). Cache through `feed-cache.js`
+   (`FeedCache` + `loadFeed`: file under `cache/`, atomic write, folder created
+   on the first write never in the constructor, one shared fetch for calls that
+   arrive together, and the chain fresh cache → API → expired cache → none, after
+   which the service picks its fixture/mock). Pass `checkCached` to refuse a
+   cache file that is JSON but unusable.
 2. **Component**: class in `server/dashboard-engine.js` extending
    `ComponentBase`, with `static dataNeeds = ['<need>']` and a `render(ctx,
    bounds)`. Add one entry to `COMPONENT_REGISTRY` and (for a new data type)

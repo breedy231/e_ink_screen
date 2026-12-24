@@ -170,6 +170,19 @@ async function runTests() {
     assert((await emptySvc.getHoroscopeData(SEP27_NOON_CT)).source === 'fixture', 'feed without a horoscope item -> fixture');
     await empty.close();
 
+    {
+        const dir = tmpCache();
+        const svc = new HoroscopeService({ cacheDir: dir, retryMs: 0, feedUrl: 'http://127.0.0.1:1/rss', requestTimeout: 500 });
+        const parsed = service.parseFeed(FIXTURE, '2026-09-27');
+        svc.saveCachedData(parsed);
+        const file = svc.getCacheFilePath();
+        assert(path.basename(file) === 'horoscope_cache.json' && !fs.existsSync(`${file}.tmp`), 'cache save leaves no temp file');
+        assert(JSON.stringify(svc.loadCachedData()) === JSON.stringify(parsed), 'cache round-trips');
+        fs.writeFileSync(file, '{"date": "2026-09-2');
+        assert(svc.loadCachedData() === null, 'a torn cache file reads as no cache');
+        assert((await svc.getHoroscopeData(SEP27_NOON_CT)).source === 'fixture', 'and with no feed the fixture is served');
+    }
+
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     if (testsFailed > 0) process.exit(1);
 }

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 const { httpGetJson } = require('./http-get');
-const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const { feedCacheFor, loadFeed } = require('./feed-cache');
 const { localDateIso } = require('./local-date');
 
 /**
@@ -46,10 +46,11 @@ class WeatherService {
         this.timezone = options.timezone || config.TIMEZONE;
         this.cacheDir = options.cacheDir || path.join(__dirname, '..', 'cache');
         this.cacheTimeout = options.cacheTimeout || 30 * 60 * 1000; // 30 minutes
+        this.feed = null; // FeedCache, see feedCache()
         this.requestTimeout = options.requestTimeout || 15000; // 15 seconds
         this.mockData = options.mockData || false;
 
-        // The cache folder is created on first write (ensureCacheDir), not here,
+        // The cache folder is created on first write (FeedCache.write), not here,
         // so constructing a service touches nothing on disk.
 
         // WMO Weather interpretation codes
@@ -95,11 +96,6 @@ class WeatherService {
         };
     }
 
-    /** Create the cache folder right before a write; constructors never do. */
-    ensureCacheDir() {
-        fs.mkdirSync(this.cacheDir, { recursive: true });
-    }
-
     /**
      * Get cache file path for weather data
      */
@@ -107,53 +103,36 @@ class WeatherService {
         return path.join(this.cacheDir, 'weather_cache.json');
     }
 
+    /** The shared cache + fallback chain's cache object; rebuilt if the path or TTL changed. */
+    feedCache() {
+        this.feed = feedCacheFor(this.feed, {
+            label: 'Weather',
+            file: this.getCacheFilePath(),
+            ttlMs: this.cacheTimeout,
+            indent: 2
+        });
+        return this.feed;
+    }
+
     /**
      * Check if cached data is still valid
      */
     isCacheValid() {
-        const cacheFile = this.getCacheFilePath();
-
-        if (!fs.existsSync(cacheFile)) {
-            return false;
-        }
-
-        try {
-            const stats = fs.statSync(cacheFile);
-            const age = Date.now() - stats.mtime.getTime();
-            return age < this.cacheTimeout;
-        } catch (error) {
-            return false;
-        }
+        return this.feedCache().isFresh();
     }
 
     /**
      * Load cached weather data
      */
     loadCachedData() {
-        const cacheFile = this.getCacheFilePath();
-
-        try {
-            const data = fs.readFileSync(cacheFile, 'utf8');
-            return JSON.parse(data);
-        } catch (error) {
-            return null;
-        }
+        return this.feedCache().read();
     }
 
     /**
      * Save weather data to cache
      */
     saveCachedData(data) {
-        const cacheFile = this.getCacheFilePath();
-
-        try {
-            this.ensureCacheDir();
-            fs.writeFileSync(cacheFile, JSON.stringify(data, null, 2));
-            return true;
-        } catch (error) {
-            console.warn('Failed to save weather cache:', error.message);
-            return false;
-        }
+        return this.feedCache().write(data);
     }
 
     /**
@@ -238,39 +217,24 @@ class WeatherService {
             return this.getMockWeatherData();
         }
 
-        // Check cache first
-        if (this.isCacheValid()) {
-            const cachedData = this.loadCachedData();
-            if (cachedData) {
-                cachedData._source = 'cache';
-                return cachedData;
-            }
+        // Fresh cache -> live fetch -> expired cache (feed-cache.js); each caller
+        // gets its own copy, so setting _source on one cannot touch another.
+        const { value, source, error } = await loadFeed({
+            cache: this.feedCache(),
+            fetch: () => this.fetchWeatherData(),
+            parse: (raw) => structuredClone(raw),
+            checkCached: (raw) => this.checkWeatherBody(raw)
+        });
+        if (value) {
+            value._source = { cache: 'cache', api: 'api', 'expired-cache': 'cache_expired' }[source];
+            return value;
         }
 
-        try {
-            // Fetch fresh data
-            const weatherData = await this.fetchWeatherData();
-
-            // Save to cache
-            this.saveCachedData(weatherData);
-
-            return weatherData;
-        } catch (error) {
-            console.warn(`Weather API error: ${error.message}`);
-
-            // Try to return cached data even if expired
-            const cachedData = this.loadCachedData();
-            if (cachedData) {
-                cachedData._source = 'cache_expired';
-                return cachedData;
-            }
-
-            // Last resort: return mock data
-            const mockData = await this.getMockWeatherData();
-            mockData._source = 'mock_fallback';
-            mockData._error = error.message;
-            return mockData;
-        }
+        // Last resort: return mock data
+        const mockData = await this.getMockWeatherData();
+        mockData._source = 'mock_fallback';
+        mockData._error = error || 'Weather API returned no data';
+        return mockData;
     }
 
     /**
