@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-const https = require('https');
+const { httpGetJson } = require('./http-get');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
@@ -135,26 +135,7 @@ class TransitService {
     // ---- HTTP fetchers ----
 
     httpGetJson(url) {
-        return new Promise((resolve, reject) => {
-            const req = https.get(url, { timeout: this.requestTimeout }, (res) => {
-                if (res.statusCode !== 200) {
-                    res.resume();
-                    reject(new Error(`Transit API returned HTTP ${res.statusCode}`));
-                    return;
-                }
-                let data = '';
-                res.on('data', (chunk) => { data += chunk; });
-                res.on('end', () => {
-                    try {
-                        resolve(JSON.parse(data));
-                    } catch (error) {
-                        reject(new Error(`Failed to parse transit response: ${error.message}`));
-                    }
-                });
-            });
-            req.on('timeout', () => req.destroy(new Error('Transit API request timed out')));
-            req.on('error', (error) => reject(new Error(`Transit API request failed: ${error.message}`)));
-        });
+        return httpGetJson(url, { label: 'Transit API', idleTimeoutMs: this.requestTimeout });
     }
 
     fetchBusPredictions() {

@@ -6,6 +6,7 @@
  */
 
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const FitnessService = require('./fitness-service');
@@ -364,6 +365,65 @@ async function runTests() {
         assert(r.source === 'expired-cache' && isGood(r), 'expired good cache + API down -> expired-cache');
     } finally {
         console.warn = origWarn;
+    }
+
+    console.log('\nOver real HTTP (loopback):');
+    // apiUrl may be plain http://127.0.0.1:<port>, so the request code itself
+    // is under test: header sent, three good replies, one cut reply.
+    const seenAuth = [];
+    let cutPath = null;
+    const nutritionBody = { calories: { current: 1, target: 2 } };
+    const bodies3 = {
+        '/goals/daily-nutrition': nutritionBody,
+        '/recovery-summary': { muscles: [{ name: 'Lats', recoveryPct: 80 }] },
+        '/health-snapshots': [{ date: '2026-12-01', bodyWeightKg: 80 }]
+    };
+    const fitServer = http.createServer((req, res) => {
+        seenAuth.push(req.headers.authorization);
+        if (req.url === cutPath) {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '500' });
+            res.write('{"muscles": [');
+            setTimeout(() => req.socket.destroy(), 20);
+            return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(bodies3[req.url]));
+    });
+    await new Promise((resolve) => fitServer.listen(0, '127.0.0.1', resolve));
+    const fitUrl = `http://127.0.0.1:${fitServer.address().port}`;
+    const makeHttpSvc = () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fitness-test-'));
+        return {
+            svc: new FitnessService({ apiUrl: fitUrl, apiKey: 'test-key', cacheDir: dir, requestTimeout: 500 }),
+            file: path.join(dir, 'fitness_cache.json')
+        };
+    };
+    const origWarnHttp = console.warn;
+    console.warn = () => {};
+    try {
+        let h = makeHttpSvc();
+        let r = await h.svc.getFitnessData();
+        assert(r.source === 'api', 'three good replies -> source api');
+        assert(r.recovery.length === 1 && r.recovery[0].muscle === 'Lats', 'reply bodies are parsed');
+        assert(seenAuth.length === 3 && seenAuth.every(a => a === 'Bearer test-key'),
+            'every request carried Authorization: Bearer <key>');
+        assert(fs.existsSync(h.file), 'good replies are cached');
+
+        // One cut reply out of three: the whole fetch fails, old cache is served.
+        cutPath = '/recovery-summary';
+        h = makeHttpSvc();
+        fs.writeFileSync(h.file, JSON.stringify(GOOD));
+        fs.utimesSync(h.file, old, old);
+        const before = fs.readFileSync(h.file, 'utf8');
+        const started = Date.now();
+        r = await h.svc.getFitnessData();
+        assert(r.source === 'expired-cache' && isGood(r), 'one cut reply out of three -> expired-cache');
+        assert(Date.now() - started < 2000, 'cut reply settles in under 2 s');
+        assert(fs.readFileSync(h.file, 'utf8') === before, 'cut reply leaves the cache file unchanged');
+    } finally {
+        console.warn = origWarnHttp;
+        fitServer.closeAllConnections();
+        await new Promise((resolve) => fitServer.close(resolve));
     }
 
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-const https = require('https');
+const { httpGetJson } = require('./http-get');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
@@ -91,28 +91,10 @@ class FitnessService {
     }
 
     httpGetJson(urlPath) {
-        return new Promise((resolve, reject) => {
-            const req = https.get(`${this.apiUrl}${urlPath}`, {
-                timeout: this.requestTimeout,
-                headers: { Authorization: `Bearer ${this.apiKey}` }
-            }, (res) => {
-                if (res.statusCode !== 200) {
-                    res.resume();
-                    reject(new Error(`FitLocal API returned HTTP ${res.statusCode}`));
-                    return;
-                }
-                let data = '';
-                res.on('data', (chunk) => { data += chunk; });
-                res.on('end', () => {
-                    try {
-                        resolve(JSON.parse(data));
-                    } catch (error) {
-                        reject(new Error(`Failed to parse FitLocal response: ${error.message}`));
-                    }
-                });
-            });
-            req.on('timeout', () => req.destroy(new Error('FitLocal API request timed out')));
-            req.on('error', (error) => reject(new Error(`FitLocal API request failed: ${error.message}`)));
+        return httpGetJson(`${this.apiUrl}${urlPath}`, {
+            label: 'FitLocal API',
+            idleTimeoutMs: this.requestTimeout,
+            headers: { Authorization: `Bearer ${this.apiKey}` }
         });
     }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-const https = require('https');
+const { httpGetJson } = require('./http-get');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
@@ -226,40 +226,7 @@ class WeatherService {
      * GET a URL and resolve its parsed JSON body (no source/timestamp yet).
      */
     httpGetJson(url) {
-        return new Promise((resolve, reject) => {
-            const req = https.get(url, { timeout: this.requestTimeout }, (res) => {
-                // Non-200 bodies are HTML/error JSON — fail as a typed error,
-                // not a JSON parse error
-                if (res.statusCode !== 200) {
-                    res.resume(); // drain so the socket is freed
-                    reject(new Error(`Weather API returned HTTP ${res.statusCode}`));
-                    return;
-                }
-
-                let data = '';
-
-                res.on('data', (chunk) => {
-                    data += chunk;
-                });
-
-                res.on('end', () => {
-                    try {
-                        resolve(JSON.parse(data));
-                    } catch (error) {
-                        reject(new Error(`Failed to parse weather data: ${error.message}`));
-                    }
-                });
-            });
-
-            // A hung socket would otherwise stall dashboard rendering forever
-            req.on('timeout', () => {
-                req.destroy(new Error(`Weather API request timed out after ${this.requestTimeout}ms`));
-            });
-
-            req.on('error', (error) => {
-                reject(new Error(`Failed to fetch weather data: ${error.message}`));
-            });
-        });
+        return httpGetJson(url, { label: 'Weather API', idleTimeoutMs: this.requestTimeout });
     }
 
     /**

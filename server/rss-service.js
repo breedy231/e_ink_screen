@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-const http = require('http');
+const { httpGetJson } = require('./http-get');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
@@ -73,38 +73,19 @@ class RssService {
      * Resolves with the raw digest, null when no URL is configured, and
      * rejects on a non-200, bad JSON, or a body without a `themes` array.
      */
-    fetchDigest() {
-        if (!this.digestUrl) return Promise.resolve(null);
-        return new Promise((resolve, reject) => {
-            const req = http.get(this.digestUrl, { timeout: this.requestTimeout }, (res) => {
-                if (res.statusCode !== 200) {
-                    res.resume();
-                    reject(new Error(`RSS digest returned HTTP ${res.statusCode}`));
-                    return;
-                }
-                let data = '';
-                res.on('data', (chunk) => { data += chunk; });
-                res.on('end', () => {
-                    let body;
-                    try {
-                        body = JSON.parse(data);
-                    } catch (error) {
-                        reject(new Error(`Failed to parse RSS digest: ${error.message}`));
-                        return;
-                    }
-                    // A 200 without a themes array (`{}`, an error object, `null`) is a
-                    // failed fetch, so the chain falls back to the cache instead of
-                    // overwriting it. `{ themes: [] }` is a real empty digest: valid.
-                    if (body === null || typeof body !== 'object' || !Array.isArray(body.themes)) {
-                        reject(new Error('RSS digest has no themes array'));
-                        return;
-                    }
-                    resolve(body);
-                });
-            });
-            req.on('timeout', () => req.destroy(new Error('RSS digest request timed out')));
-            req.on('error', (error) => reject(new Error(`RSS digest request failed: ${error.message}`)));
+    async fetchDigest() {
+        if (!this.digestUrl) return null;
+        const body = await httpGetJson(this.digestUrl, {
+            label: 'RSS digest',
+            idleTimeoutMs: this.requestTimeout
         });
+        // A 200 without a themes array (`{}`, an error object, `null`) is a
+        // failed fetch, so the chain falls back to the cache instead of
+        // overwriting it. `{ themes: [] }` is a real empty digest: valid.
+        if (body === null || typeof body !== 'object' || !Array.isArray(body.themes)) {
+            throw new Error('RSS digest has no themes array');
+        }
+        return body;
     }
 
     parseDigest(raw) {

@@ -7,3 +7,4 @@
 - server/rss-service.js getRssData (fresh-cache branch): an `rss_cache.json` holding `{}` written before spec 49 is still served as `cache` until RSS_CACHE_TTL_MS expires; self-heals, no code needed unless wanted.
 - server/pokemon-selector.js:174,241,399 holiday lookup uses `this.timezone` (Chicago) but the seed uses the machine's zone; they only agree when the server runs in Chicago time (spec 58 test passes `timezone` explicitly to dodge it).
 - server/pokemon-service.test.js:130,135 'Holiday name is Halloween/Christmas' fail under `TZ=Asia/Tokyo` (parse `new Date('2025-10-31T12:00:00')` in machine zone vs Chicago selector zone); pass on Chicago and UTC.
+- server/fitness-service.js:46, server/transit-service.js:57: with http-get's 2x deadline a cut reply in a parallel batch can take up to 60 s (fitness) / 30 s (transit) before the cache fallback runs; consider deadlineMs (domain-expert note, spec 60)

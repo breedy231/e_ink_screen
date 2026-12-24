@@ -251,6 +251,90 @@ async function runTests() {
         await new Promise((resolve) => server.close(resolve));
     }
 
+    console.log('\nA cut or trickling reply must not hang the fetch:');
+    // Cut: send half of a promised body, then drop the socket. Trickle: one
+    // byte every 50 ms for ever. Both used to leave the promise pending.
+    let mode = 'cut';
+    const trickleTimers = new Set();
+    const badServer = http.createServer((req, res) => {
+        if (mode === 'cut') {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '1000' });
+            res.write('{"themes": [');
+            setTimeout(() => req.socket.destroy(), 20);
+        } else {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            const timer = setInterval(() => { if (!res.destroyed) res.write(' '); }, 50);
+            trickleTimers.add(timer);
+            res.on('close', () => { clearInterval(timer); trickleTimers.delete(timer); });
+        }
+    });
+    await new Promise((resolve) => badServer.listen(0, '127.0.0.1', resolve));
+    const badUrl = `http://127.0.0.1:${badServer.address().port}/last_digest.json`;
+    const makeBadSvc = (requestTimeout) => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rss-test-'));
+        return {
+            svc: new RssService({ digestUrl: badUrl, cacheDir: dir, requestTimeout }),
+            file: path.join(dir, 'rss_cache.json')
+        };
+    };
+    const TOO_LONG = Symbol('still pending');
+    const within = (promise, ms) => {
+        let timer;
+        const limit = new Promise((resolve) => { timer = setTimeout(() => resolve(TOO_LONG), ms); });
+        return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+    };
+    const origWarn3 = console.warn;
+    console.warn = () => {};
+    try {
+        mode = 'cut';
+        let b = makeBadSvc(300);
+        fs.writeFileSync(b.file, JSON.stringify(GOOD));
+        fs.utimesSync(b.file, old, old);
+        let before = fs.readFileSync(b.file, 'utf8');
+        let mtimeBefore = fs.statSync(b.file).mtimeMs;
+        let started = Date.now();
+        let r = await within(b.svc.getRssData(), 2000);
+        assert(r !== TOO_LONG, 'cut reply: getRssData settles');
+        assert(r !== TOO_LONG && r.source === 'expired-cache' && isGood(r), 'cut reply + old good cache -> expired-cache');
+        assert(Date.now() - started < 2000, 'cut reply settles in under 2 s');
+        assert(fs.readFileSync(b.file, 'utf8') === before && fs.statSync(b.file).mtimeMs === mtimeBefore,
+            'cut reply leaves the cache file unchanged');
+
+        b = makeBadSvc(300);
+        r = await within(b.svc.getRssData(), 2000);
+        assert(r !== TOO_LONG && r.source === 'fixture', 'cut reply, no cache -> fixture');
+        assert(!fs.existsSync(b.file), 'cut reply, no cache -> nothing written');
+
+        mode = 'trickle';
+        b = makeBadSvc(100);
+        fs.writeFileSync(b.file, JSON.stringify(GOOD));
+        fs.utimesSync(b.file, old, old);
+        started = Date.now();
+        r = await within(b.svc.getRssData(), 2000);
+        assert(r !== TOO_LONG && r.source === 'expired-cache' && isGood(r), 'trickling reply + old good cache -> expired-cache');
+        assert(Date.now() - started < 2000, 'trickling reply settles in under 2 s');
+
+        // requestTimeout is read at call time: change it after construction.
+        b = makeBadSvc(60000);
+        b.svc.requestTimeout = 100;
+        started = Date.now();
+        r = await within(b.svc.getRssData(), 2000);
+        assert(r !== TOO_LONG && Date.now() - started < 2000, 'requestTimeout changed after construction is honoured');
+    } finally {
+        console.warn = origWarn3;
+        for (const timer of trickleTimers) clearInterval(timer);
+        badServer.closeAllConnections();
+        await new Promise((resolve) => badServer.close(resolve));
+    }
+
+    console.log('\nNo hand-written request code left:');
+    // Spec 60: covers all five services that moved to http-get.js, kept here
+    // because rss-service.test.js is the one test file that can reach all of them.
+    for (const file of ['weather-service.js', 'transit-service.js', 'todoist-service.js', 'fitness-service.js', 'rss-service.js']) {
+        const source = fs.readFileSync(path.join(__dirname, file), 'utf8');
+        assert(!source.includes('https.get(') && !source.includes('http.get('), `${file} has no https.get( / http.get(`);
+    }
+
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     if (testsFailed > 0) process.exit(1);
 }
