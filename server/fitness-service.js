@@ -4,6 +4,7 @@ const { httpGetJson } = require('./http-get');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const { feedCacheFor, loadFeed } = require('./feed-cache');
 
 /**
  * Fitness Service Module — daily numbers from the FitLocal prod API
@@ -46,43 +47,30 @@ class FitnessService {
         this.requestTimeout = options.requestTimeout || 30000;
         this.useFixtures = options.useFixtures || false;
 
-        // The cache folder is created on first write (ensureCacheDir), not here,
+        // The cache folder is created on first write (FeedCache.write), not here,
         // so constructing a service touches nothing on disk.
-    }
-
-    /** Create the cache folder right before a write; constructors never do. */
-    ensureCacheDir() {
-        fs.mkdirSync(this.cacheDir, { recursive: true });
     }
 
     getCacheFilePath() {
         return path.join(this.cacheDir, 'fitness_cache.json');
     }
 
+    /** The shared cache + fallback chain's cache object; rebuilt if the path or TTL changed. */
+    feedCache() {
+        this.feed = feedCacheFor(this.feed, { label: 'FitLocal', file: this.getCacheFilePath(), ttlMs: this.cacheTimeout });
+        return this.feed;
+    }
+
     isCacheValid() {
-        try {
-            const stat = fs.statSync(this.getCacheFilePath());
-            return (Date.now() - stat.mtimeMs) < this.cacheTimeout;
-        } catch (error) {
-            return false;
-        }
+        return this.feedCache().isFresh();
     }
 
     loadCachedData() {
-        try {
-            return JSON.parse(fs.readFileSync(this.getCacheFilePath(), 'utf8'));
-        } catch (error) {
-            return null;
-        }
+        return this.feedCache().read();
     }
 
     saveCachedData(data) {
-        try {
-            this.ensureCacheDir();
-            fs.writeFileSync(this.getCacheFilePath(), JSON.stringify(data));
-        } catch (error) {
-            console.warn(`Failed to save fitness cache: ${error.message}`);
-        }
+        return this.feedCache().write(data);
     }
 
     loadFixture() {
@@ -167,41 +155,14 @@ class FitnessService {
         };
     }
 
-    /** parseData that returns null instead of throwing on a malformed payload. */
-    tryParse(raw, label) {
-        try {
-            return this.parseData(raw);
-        } catch (error) {
-            console.warn(`FitLocal ${label} payload unusable: ${error.message}`);
-            return null;
-        }
-    }
-
     async getFitnessData() {
-        let raw;
-        let parsed;
-        if (!this.useFixtures && this.isCacheValid()) {
-            raw = this.loadCachedData();
-            parsed = raw && this.tryParse(raw, 'cache');
-            if (parsed) return { ...parsed, source: 'cache', _timestamp: Date.now() };
-        }
-
         if (!this.useFixtures) {
-            try {
-                raw = await this.fetchAll();
-                if (raw) {
-                    // Parse first: a payload that fails to parse must never reach the cache.
-                    parsed = this.parseData(raw);
-                    this.saveCachedData(raw);
-                    return { ...parsed, source: 'api', _timestamp: Date.now() };
-                }
-            } catch (error) {
-                console.warn(`FitLocal API failed: ${error.message}`);
-            }
-
-            raw = this.loadCachedData();
-            parsed = raw && this.tryParse(raw, 'expired-cache');
-            if (parsed) return { ...parsed, source: 'expired-cache', _timestamp: Date.now() };
+            const { value, source } = await loadFeed({
+                cache: this.feedCache(),
+                fetch: () => this.fetchAll(),
+                parse: (raw) => this.parseData(raw),
+            });
+            if (value) return { ...value, source, _timestamp: Date.now() };
         }
 
         return { ...this.parseData(this.loadFixture()), source: 'fixture', _timestamp: Date.now() };

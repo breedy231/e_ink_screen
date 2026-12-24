@@ -4,6 +4,7 @@ const { httpGetJson } = require('./http-get');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const { feedCacheFor, loadFeed } = require('./feed-cache');
 
 /**
  * RSS Service Module — headlines from the rss-digest pipeline's
@@ -25,43 +26,30 @@ class RssService {
         this.requestTimeout = options.requestTimeout || 10000;
         this.useFixtures = options.useFixtures || false;
 
-        // The cache folder is created on first write (ensureCacheDir), not here,
+        // The cache folder is created on first write (FeedCache.write), not here,
         // so constructing a service touches nothing on disk.
-    }
-
-    /** Create the cache folder right before a write; constructors never do. */
-    ensureCacheDir() {
-        fs.mkdirSync(this.cacheDir, { recursive: true });
     }
 
     getCacheFilePath() {
         return path.join(this.cacheDir, 'rss_cache.json');
     }
 
+    /** The shared cache + fallback chain's cache object; rebuilt if the path or TTL changed. */
+    feedCache() {
+        this.feed = feedCacheFor(this.feed, { label: 'RSS', file: this.getCacheFilePath(), ttlMs: this.cacheTimeout });
+        return this.feed;
+    }
+
     isCacheValid() {
-        try {
-            const stat = fs.statSync(this.getCacheFilePath());
-            return (Date.now() - stat.mtimeMs) < this.cacheTimeout;
-        } catch (error) {
-            return false;
-        }
+        return this.feedCache().isFresh();
     }
 
     loadCachedData() {
-        try {
-            return JSON.parse(fs.readFileSync(this.getCacheFilePath(), 'utf8'));
-        } catch (error) {
-            return null;
-        }
+        return this.feedCache().read();
     }
 
     saveCachedData(data) {
-        try {
-            this.ensureCacheDir();
-            fs.writeFileSync(this.getCacheFilePath(), JSON.stringify(data));
-        } catch (error) {
-            console.warn(`Failed to save rss cache: ${error.message}`);
-        }
+        return this.feedCache().write(data);
     }
 
     loadFixture() {
@@ -111,41 +99,20 @@ class RssService {
         };
     }
 
-    /** parseDigest that returns null instead of throwing on a malformed payload. */
-    tryParse(raw, label) {
-        try {
-            return this.parseDigest(raw);
-        } catch (error) {
-            console.warn(`RSS ${label} payload unusable: ${error.message}`);
-            return null;
-        }
-    }
-
     async getRssData() {
-        let raw;
-        let parsed;
-        if (!this.useFixtures && this.isCacheValid()) {
-            raw = this.loadCachedData();
-            parsed = raw && this.tryParse(raw, 'cache');
-            if (parsed) return { ...parsed, source: 'cache', _timestamp: Date.now() };
-        }
-
         if (!this.useFixtures) {
-            try {
-                raw = await this.fetchDigest();
-                if (raw) {
-                    // Parse first: a payload that fails to parse must never reach the cache.
-                    parsed = this.parseDigest(raw);
-                    this.saveCachedData(raw);
-                    return { ...parsed, source: 'api', _timestamp: Date.now() };
+            const { value, source } = await loadFeed({
+                cache: this.feedCache(),
+                fetch: () => this.fetchDigest(),
+                parse: (raw) => this.parseDigest(raw),
+                checkCached: (raw) => {
+                    // A cache file without a themes array (an old `{}`) is not a digest.
+                    if (raw === null || typeof raw !== 'object' || !Array.isArray(raw.themes)) {
+                        throw new Error('RSS digest has no themes array');
+                    }
                 }
-            } catch (error) {
-                console.warn(`RSS digest fetch failed: ${error.message}`);
-            }
-
-            raw = this.loadCachedData();
-            parsed = raw && this.tryParse(raw, 'expired-cache');
-            if (parsed) return { ...parsed, source: 'expired-cache', _timestamp: Date.now() };
+            });
+            if (value) return { ...value, source, _timestamp: Date.now() };
         }
 
         return { ...this.parseDigest(this.loadFixture()), source: 'fixture', _timestamp: Date.now() };

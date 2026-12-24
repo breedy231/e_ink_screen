@@ -335,6 +335,46 @@ async function runTests() {
         assert(!source.includes('https.get(') && !source.includes('http.get('), `${file} has no https.get( / http.get(`);
     }
 
+    console.log('\nShared cache chain (feed-cache.js):');
+    {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rss-test-'));
+        const svc = new RssService({ digestUrl: 'http://127.0.0.1:1/x', cacheDir: dir });
+        let fetches = 0;
+        svc.fetchDigest = async () => {
+            fetches++;
+            await new Promise(resolve => setTimeout(resolve, 20));
+            return { themes: [{ title: 'T', summary: 'S', items: [] }] };
+        };
+        const three = await Promise.all([svc.getRssData(), svc.getRssData(), svc.getRssData()]);
+        assert(fetches === 1, '3 calls at once with a cold cache make 1 fetch');
+        assert(three.every(x => x.source === 'api'), 'all 3 calls get the live result');
+        assert(new Set(three).size === 3, 'each call gets its own result object');
+
+        // A still-fresh rss_cache.json holding {} (written before spec 49) is not a digest.
+        const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'rss-test-'));
+        const svc2 = new RssService({ digestUrl: 'http://127.0.0.1:1/x', cacheDir: dir2 });
+        fs.writeFileSync(path.join(dir2, 'rss_cache.json'), '{}');
+        fetches = 0;
+        svc2.fetchDigest = async () => {
+            fetches++;
+            return { themes: [{ title: 'Live', summary: 'S', items: [] }] };
+        };
+        const healed = await svc2.getRssData();
+        assert(fetches === 1 && healed.source === 'api' && healed.themes[0].title === 'Live',
+            'a fresh {} cache file leads to a live fetch');
+        const quiet = console.warn;
+        console.warn = () => {};
+        try {
+            fs.writeFileSync(path.join(dir2, 'rss_cache.json'), '{}');
+            const old = new Date(Date.now() - 24 * 3600 * 1000);
+            fs.utimesSync(path.join(dir2, 'rss_cache.json'), old, old);
+            svc2.fetchDigest = async () => { throw new Error('down'); };
+            assert((await svc2.getRssData()).source === 'fixture', 'an old {} cache with the feed down -> fixture');
+        } finally {
+            console.warn = quiet;
+        }
+    }
+
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     if (testsFailed > 0) process.exit(1);
 }

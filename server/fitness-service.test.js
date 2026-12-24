@@ -426,6 +426,24 @@ async function runTests() {
         await new Promise((resolve) => fitServer.close(resolve));
     }
 
+    console.log('\nShared cache chain (feed-cache.js):');
+    {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fitness-test-'));
+        const svc = new FitnessService({ apiKey: 'test-key', cacheDir: dir });
+        const urls = [];
+        svc.httpGetJson = async (urlPath) => {
+            urls.push(urlPath);
+            await new Promise(resolve => setTimeout(resolve, 20));
+            if (urlPath === '/recovery-summary') return { muscles: [] };
+            return urlPath === '/health-snapshots' ? [] : {};
+        };
+        const three = await Promise.all([svc.getFitnessData(), svc.getFitnessData(), svc.getFitnessData()]);
+        assert(urls.length === 3, '3 calls at once with a cold cache make 3 API calls, not 9');
+        assert(three.every(x => x.source === 'api'), 'all 3 calls get the live result');
+        assert(new Set(three).size === 3, 'each call gets its own result object');
+        assert(!fs.existsSync(`${path.join(dir, 'fitness_cache.json')}.tmp`), 'no temp file left behind');
+    }
+
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     if (testsFailed > 0) process.exit(1);
 }
