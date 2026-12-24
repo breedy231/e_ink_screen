@@ -311,6 +311,101 @@ async function runTests() {
     }
     console.log();
 
+    // Test 9: a connection cut in the middle of a reply must not freeze the
+    // service. Before http-get.js, the promise never settled, _inflight was
+    // never cleared and the wall kept the old screen until a restart.
+    console.log('Test 9: Reply Cut In The Middle Does Not Freeze The Service');
+    {
+        const http = require('http');
+        const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest of a fake png')]);
+        const mode = { display: 'ok', image: 'ok' };
+        const sockets = new Set();
+        const server = http.createServer((req, res) => {
+            if (req.url === '/api/display') {
+                if (mode.display === 'cut') {
+                    res.writeHead(200, { 'Content-Length': '1000' });
+                    res.write('{"image');
+                    setTimeout(() => res.socket.destroy(), 20);
+                    return;
+                }
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ image_url: '/screen.png', refresh_rate: 900 }));
+                return;
+            }
+            if (mode.image === 'cut') {
+                res.writeHead(200, { 'Content-Length': '1000' });
+                res.write(PNG.subarray(0, 8));
+                setTimeout(() => res.socket.destroy(), 20);
+                return;
+            }
+            res.writeHead(200);
+            res.end(PNG);
+        });
+        server.on('connection', (socket) => {
+            sockets.add(socket);
+            socket.on('close', () => sockets.delete(socket));
+        });
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const base = `http://127.0.0.1:${server.address().port}`;
+        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const withCap = async (promise) => {
+            let timer;
+            const cap = new Promise((resolve) => { timer = setTimeout(() => resolve({ hung: true }), 5000); });
+            const result = await Promise.race([promise.then((value) => ({ value }), (error) => ({ error })), cap]);
+            clearTimeout(timer);
+            return result;
+        };
+        const until = async (condition) => {
+            for (let i = 0; i < 100 && !condition(); i++) await sleep(20);
+        };
+
+        const oldBytes = Buffer.concat([PNG, Buffer.from('OLD')]);
+        const seed = (name) => {
+            const dir = freshCacheDir(name);
+            const screen = path.join(dir, 'screen.png');
+            fs.writeFileSync(screen, oldBytes);
+            fs.writeFileSync(path.join(dir, 'screen.meta.json'), JSON.stringify({ fetchedAt: 1 }));
+            const old = new Date(Date.now() - 999999);
+            fs.utimesSync(screen, old, old);
+            return { dir, screen };
+        };
+        const make = (dir) => new TrmnlService({
+            baseUrl: base, deviceMac: 'AA:BB:CC:DD:EE:FF', apiKey: 'test-key', cacheDir: dir,
+            cacheTimeout: 60000, requestTimeout: 500, renderTimeout: 600, imageTimeout: 300
+        });
+
+        try {
+            for (const stage of ['image', 'display']) {
+                mode.display = stage === 'display' ? 'cut' : 'ok';
+                mode.image = stage === 'image' ? 'cut' : 'ok';
+                const { dir, screen } = seed(`cut-${stage}`);
+                const service = make(dir);
+
+                const first = await withCap(service.getFormattedTrmnl());
+                assert(first.value && first.value.source === 'expired-cache', `cut ${stage} reply: serves expired-cache (${first.value && first.value.source})`);
+                await until(() => service._inflight === null);
+                assert(service._inflight === null, `cut ${stage} reply: _inflight is cleared`);
+                assert(service._lastFailureAt > 0, `cut ${stage} reply: failure is memoed`);
+                assert(fs.readFileSync(screen).equals(oldBytes), `cut ${stage} reply: the old screen file is unchanged`);
+
+                mode.display = 'ok';
+                mode.image = 'ok';
+                service._lastFailureAt = 0;
+                const healed = await withCap(service.getFormattedTrmnl());
+                assert(healed.value && healed.value.source === 'api', `cut ${stage} reply: next call fetches again (${healed.value && healed.value.source})`);
+
+                mode.display = stage === 'display' ? 'cut' : 'ok';
+                mode.image = stage === 'image' ? 'cut' : 'ok';
+                const advance = await withCap(make(seed(`advance-${stage}`).dir).forceAdvance());
+                assert(advance.error && !advance.hung, `cut ${stage} reply: forceAdvance rejects (${advance.error && advance.error.message})`);
+            }
+        } finally {
+            for (const socket of sockets) socket.destroy();
+            await new Promise((resolve) => server.close(resolve));
+        }
+    }
+    console.log();
+
     // Summary
     console.log('═══════════════════════════════════════════\n');
     console.log(`Tests passed: ${testsPassed}`);

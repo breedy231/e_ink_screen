@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
@@ -10,6 +9,23 @@ const execPromise = util.promisify(exec);
 const PokemonSelector = require('./pokemon-selector');
 const config = require('./config');
 const { dayOfYear } = require('./local-date');
+const { httpGet } = require('./http-get');
+
+const DEFAULT_SPRITE_BASE_URL = 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon';
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const IEND = Buffer.from('IEND');
+
+/**
+ * True when the bytes start with the PNG signature and end with an IEND chunk
+ * (4 length bytes, 'IEND', 4 CRC bytes). A cut download or an HTML error page
+ * fails this.
+ */
+function isCompletePng(bytes) {
+    return Buffer.isBuffer(bytes)
+        && bytes.length >= PNG_SIGNATURE.length + 12
+        && bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)
+        && bytes.subarray(bytes.length - 8, bytes.length - 4).equals(IEND);
+}
 
 /**
  * Pokemon Sprite Service Module
@@ -28,6 +44,7 @@ class PokemonService {
         this.spriteType = options.spriteType || 'pixel'; // 'pixel' for retro sprites, 'artwork' for high-res
         this.optimizerScript = options.optimizerScript || path.join(__dirname, 'optimize-sprite-for-eink.py');
         this.pythonPath = options.pythonPath || config.PYTHON_BIN;
+        this.spriteBaseUrl = (options.spriteBaseUrl || DEFAULT_SPRITE_BASE_URL).replace(/\/+$/, '');
 
         // Initialize contextual selector
         this.selector = new PokemonSelector({
@@ -102,51 +119,49 @@ class PokemonService {
     }
 
     /**
-     * Download Pokemon sprite from PokeAPI GitHub
+     * Download Pokemon sprite from PokeAPI GitHub.
+     *
+     * Resolves the raw file path. A raw file already on disk is reused only if
+     * it is a complete PNG; the download is checked the same way and written to
+     * a .tmp file that is renamed into place, so a cut or wrong reply leaves
+     * no raw file behind.
      */
     async downloadSprite(pokemonId) {
         // Choose sprite URL based on type
-        let url;
-        if (this.spriteType === 'pixel') {
-            // Retro pixel sprites (96x96 classic look)
-            url = `https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/${pokemonId}.png`;
-        } else {
-            // High-res official artwork (475x475)
-            url = `https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/${pokemonId}.png`;
-        }
+        // 'pixel': retro 96x96 sprites; otherwise high-res official artwork (475x475)
+        const url = this.spriteType === 'pixel'
+            ? `${this.spriteBaseUrl}/${pokemonId}.png`
+            : `${this.spriteBaseUrl}/other/official-artwork/${pokemonId}.png`;
 
         const paths = this.getSpritePaths(pokemonId);
 
-        // Check if already downloaded
+        // Check if already downloaded (and not a leftover half file)
         if (fs.existsSync(paths.raw)) {
-            return paths.raw;
+            let existing = null;
+            try {
+                existing = fs.readFileSync(paths.raw);
+            } catch (error) {
+                // unreadable: download it again
+            }
+            if (isCompletePng(existing)) return paths.raw;
         }
 
-        // The sprite is streamed to disk, not written with writeFileSync; make
-        // the folder first (a failure here rejects this async function).
+        const bytes = await httpGet(url, { label: 'Pokemon sprite download' });
+        if (!isCompletePng(bytes)) {
+            throw new Error('Pokemon sprite download did not return a complete PNG');
+        }
+
+        // Make the folder right before the write (a failure here rejects).
         this.ensureCacheDir();
-
-        return new Promise((resolve, reject) => {
-            https.get(url, (response) => {
-                if (response.statusCode !== 200) {
-                    reject(new Error(`Failed to download sprite: HTTP ${response.statusCode}`));
-                    return;
-                }
-
-                const fileStream = fs.createWriteStream(paths.raw);
-                response.pipe(fileStream);
-
-                fileStream.on('finish', () => {
-                    fileStream.close();
-                    resolve(paths.raw);
-                });
-
-                fileStream.on('error', (error) => {
-                    fs.unlink(paths.raw, () => {}); // Clean up partial file
-                    reject(error);
-                });
-            }).on('error', reject);
-        });
+        const tmpPath = `${paths.raw}.tmp`;
+        try {
+            fs.writeFileSync(tmpPath, bytes);
+            fs.renameSync(tmpPath, paths.raw);
+        } catch (error) {
+            fs.rmSync(tmpPath, { force: true });
+            throw error;
+        }
+        return paths.raw;
     }
 
     /**
@@ -164,7 +179,8 @@ class PokemonService {
 
         try {
             const command = `"${this.pythonPath}" "${this.optimizerScript}" "${rawPath}" -o "${outputPath}"`;
-            await execPromise(command);
+            // A stuck Python must not hang the render.
+            await execPromise(command, { timeout: 30000 });
             return outputPath;
         } catch (error) {
             throw new Error(`E-ink optimization failed: ${error.message}`, { cause: error });

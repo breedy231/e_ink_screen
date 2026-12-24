@@ -410,6 +410,23 @@ async function runTests() {
         }
     }
 
+    console.log('\nShared cache chain (feed-cache.js):');
+    {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'todoist-test-'));
+        const svc = new TodoistService({ apiToken: 'test-token', cacheDir: dir });
+        const urls = [];
+        svc.httpGetJson = async (urlPath) => {
+            urls.push(urlPath);
+            await new Promise(resolve => setTimeout(resolve, 20));
+            return { results: [] };
+        };
+        const three = await Promise.all([svc.getTodoistData(), svc.getTodoistData(), svc.getTodoistData()]);
+        assert(urls.length === 2, '3 calls at once with a cold cache make 2 API calls, not 6');
+        assert(three.every(x => x.source === 'api'), 'all 3 calls get the live result');
+        assert(new Set(three).size === 3, 'each call gets its own result object');
+        assert(!fs.existsSync(`${path.join(dir, 'todoist_cache.json')}.tmp`), 'no temp file left behind');
+    }
+
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     if (testsFailed > 0) process.exit(1);
 }

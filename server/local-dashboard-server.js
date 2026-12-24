@@ -4,6 +4,7 @@ const http = require('http');
 const { URL } = require('url');
 const config = require('./config');
 const { generateDashboard, optimizeForEink, createServices } = require('./generate');
+const { FeedHealth } = require('./feed-health');
 const { sendDiscordNotification } = require('./notify');
 const { DeviceAlertRegistry } = require('./device-alerts');
 const { TrmnlStalenessAlertState } = require('./trmnl-staleness-alert');
@@ -55,7 +56,9 @@ class LocalDashboardServer {
         this.kindleIp = String(options.kindleIp ?? config.KINDLE_IP ?? '').trim();
 
         // Long-lived services so weather/calendar caches persist across requests
-        this.services = createServices({ mockData: false, cacheRoot: options.cacheRoot });
+        // Tracks whether each data feed works (feed-health.js); later steps read it.
+        this.feedHealth = new FeedHealth();
+        this.services = createServices({ mockData: false, cacheRoot: options.cacheRoot, health: this.feedHealth });
 
         // Pi->BYOS leg watchdog — the Kindle-side staleness alert can't see
         // this failure mode (the Kindle keeps polling happily while the Pi

@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 
-const https = require('https');
+const { httpGetJson } = require('./http-get');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const { feedCacheFor, loadFeed } = require('./feed-cache');
+const { reporterFor } = require('./feed-health');
 const STOPS = require('./transit-stops');
 
 /**
@@ -38,13 +40,34 @@ function asList(x) {
 }
 
 // Bus countdown (CTA `prdctdn`) -> minutes, or null when there is no
-// numeric estimate. 'DUE' is 0. Negative values (delayed buses) clamp to 0,
-// like the rail parser does.
+// numeric estimate. 'DUE' is 0. Negative values (delayed buses) are returned
+// as they are; the caller clamps them to 0 (age 0) or drops them (aged data).
 function parseBusCountdown(v) {
     if (v === 'DUE') return 0;
-    if (typeof v === 'number') return Number.isFinite(v) ? Math.max(0, v) : null;
-    if (typeof v === 'string' && /^-?\d+$/.test(v.trim())) return Math.max(0, parseInt(v.trim(), 10));
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (typeof v === 'string' && /^-?\d+$/.test(v.trim())) return parseInt(v.trim(), 10);
     return null;
+}
+
+/** An age in whole minutes; anything that is not a positive finite number is 0. */
+function wholeMinutes(n) {
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+/** Whole minutes since the raw data was fetched, from the feed cache's `_ageMs`. */
+function ageMinutesOf(ageMs) {
+    return wholeMinutes(ageMs / 60000);
+}
+
+/**
+ * Minutes to show for a countdown measured when the data was fetched.
+ * Age 0: negatives show as 0, as always. Age over 0: subtract the age; a
+ * result below 0 means the vehicle has left, so return null (drop the row).
+ */
+function minutesAfterAge(minutes, ageMinutes) {
+    if (ageMinutes === 0) return Math.max(0, minutes);
+    const left = minutes - ageMinutes;
+    return left < 0 ? null : left;
 }
 
 class TransitService {
@@ -55,15 +78,12 @@ class TransitService {
         this.fixturesDir = options.fixturesDir || path.join(__dirname, 'fixtures', 'transit');
         this.cacheTimeout = options.cacheTimeout || config.TRANSIT_CACHE_TTL_MS;
         this.requestTimeout = options.requestTimeout || 15000;
+        this.health = options.health || null; // FeedHealth (feed-health.js); none = report nothing
         this.useFixtures = options.useFixtures || false; // force fixtures even if keys are set (tests/preview)
+        this.feeds = {}; // one FeedCache per source, see feedCache()
 
-        // The cache folder is created on first write (ensureCacheDir), not here,
+        // The cache folder is created on first write (FeedCache.write), not here,
         // so constructing a service touches nothing on disk.
-    }
-
-    /** Create the cache folder right before a write; constructors never do. */
-    ensureCacheDir() {
-        fs.mkdirSync(this.cacheDir, { recursive: true });
     }
 
     // ---- cache helpers (one file per source) ----
@@ -72,30 +92,26 @@ class TransitService {
         return path.join(this.cacheDir, `transit_${sourceName}_cache.json`);
     }
 
+    /** The shared cache + fallback chain's cache object for one source; rebuilt if the path or TTL changed. */
+    feedCache(sourceName) {
+        this.feeds[sourceName] = feedCacheFor(this.feeds[sourceName], {
+            label: `Transit ${sourceName}`,
+            file: this.getCacheFilePath(sourceName),
+            ttlMs: this.cacheTimeout
+        });
+        return this.feeds[sourceName];
+    }
+
     isCacheValid(sourceName) {
-        try {
-            const stat = fs.statSync(this.getCacheFilePath(sourceName));
-            return (Date.now() - stat.mtimeMs) < this.cacheTimeout;
-        } catch (error) {
-            return false;
-        }
+        return this.feedCache(sourceName).isFresh();
     }
 
     loadCachedData(sourceName) {
-        try {
-            return JSON.parse(fs.readFileSync(this.getCacheFilePath(sourceName), 'utf8'));
-        } catch (error) {
-            return null;
-        }
+        return this.feedCache(sourceName).read();
     }
 
     saveCachedData(sourceName, data) {
-        try {
-            this.ensureCacheDir();
-            fs.writeFileSync(this.getCacheFilePath(sourceName), JSON.stringify(data));
-        } catch (error) {
-            console.warn(`Failed to save transit ${sourceName} cache: ${error.message}`);
-        }
+        return this.feedCache(sourceName).write(data);
     }
 
     loadFixture(fileName) {
@@ -104,57 +120,35 @@ class TransitService {
     }
 
     /**
-     * Shared cache + fallback chain for one source: live fetch (if
-     * possible) -> cache -> expired cache -> fixture. `fetchFn` returning
-     * null means "not configured" and skips straight past the live attempt.
+     * Shared cache + fallback chain for one source (feed-cache.js): cache ->
+     * live fetch -> expired cache -> fixture. `fetchFn` returning null means
+     * "not configured" and skips straight past the live attempt. Also returns
+     * `_ageMs`: the cache file's age (0 for a live reply or a fixture).
      */
     async fetchWithFallback(sourceName, fetchFn, fixtureFileName) {
-        if (!this.useFixtures && this.isCacheValid(sourceName)) {
-            const cached = this.loadCachedData(sourceName);
-            if (cached) return { ...cached, _source: 'cache' };
-        }
-
         if (!this.useFixtures) {
-            try {
-                const data = await fetchFn();
-                if (data) {
-                    this.saveCachedData(sourceName, data);
-                    return { ...data, _source: 'api' };
+            const { value, source, ageMs } = await loadFeed({
+                cache: this.feedCache(sourceName),
+                fetch: fetchFn,
+                // A cache file that is JSON but not this source's reply (an old {})
+                // would show no buses/trains for a whole TTL: refuse it.
+                checkCached: (raw) => this.checkBody(sourceName, raw),
+                report: reporterFor(this.health, `transit-${sourceName}`),
+                parse: (raw) => {
+                    if (!isPlainObject(raw)) throw new Error('not an object');
+                    return structuredClone(raw); // callers sharing one fetch must not share nested arrays
                 }
-            } catch (error) {
-                console.warn(`Transit ${sourceName} API failed: ${error.message}`);
-            }
-
-            const expired = this.loadCachedData(sourceName);
-            if (expired) return { ...expired, _source: 'expired-cache' };
+            });
+            if (value) return { ...value, _source: source, _ageMs: ageMs };
         }
 
-        return { ...this.loadFixture(fixtureFileName), _source: 'fixture' };
+        return { ...this.loadFixture(fixtureFileName), _source: 'fixture', _ageMs: 0 };
     }
 
     // ---- HTTP fetchers ----
 
     httpGetJson(url) {
-        return new Promise((resolve, reject) => {
-            const req = https.get(url, { timeout: this.requestTimeout }, (res) => {
-                if (res.statusCode !== 200) {
-                    res.resume();
-                    reject(new Error(`Transit API returned HTTP ${res.statusCode}`));
-                    return;
-                }
-                let data = '';
-                res.on('data', (chunk) => { data += chunk; });
-                res.on('end', () => {
-                    try {
-                        resolve(JSON.parse(data));
-                    } catch (error) {
-                        reject(new Error(`Failed to parse transit response: ${error.message}`));
-                    }
-                });
-            });
-            req.on('timeout', () => req.destroy(new Error('Transit API request timed out')));
-            req.on('error', (error) => reject(new Error(`Transit API request failed: ${error.message}`)));
-        });
+        return httpGetJson(url, { label: 'Transit API', idleTimeoutMs: this.requestTimeout });
     }
 
     fetchBusPredictions() {
@@ -184,6 +178,16 @@ class TransitService {
     // 200 reply. Each check throws on one, so fetchWithFallback keeps the old
     // cache instead of overwriting it with "no buses, no trains". Messages
     // name the feed only: never the key or the request URL.
+
+    /** Run the check for one source ('bus', 'train', 'alerts'); unknown sources pass. */
+    checkBody(sourceName, body) {
+        const check = {
+            bus: (b) => this.checkBusBody(b),
+            train: (b) => this.checkTrainBody(b),
+            alerts: (b) => this.checkAlertsBody(b)
+        }[sourceName];
+        if (check) check(body);
+    }
 
     checkBusBody(body) {
         const resp = body && body['bustime-response'];
@@ -221,18 +225,28 @@ class TransitService {
 
     // ---- parsers (raw CTA shape -> our shape) ----
 
-    parseBusPredictions(raw) {
+    /**
+     * `ageMinutes`: how old the raw data is (default 0). Countdowns are
+     * relative to the fetch, so they are reduced by it; buses that have left
+     * are dropped before the sort and slice, so later buses move up.
+     */
+    parseBusPredictions(raw, ageMinutes = 0) {
+        const age = wholeMinutes(ageMinutes);
         const prds = asList(raw && raw['bustime-response'] && raw['bustime-response'].prd);
         return STOPS.bus.map(stopCfg => {
             const arrivals = prds
                 .filter(p => p.rt === stopCfg.route && p.stpid === stopCfg.stopId)
-                .map(p => ({
-                    minutes: parseBusCountdown(p.prdctdn),
-                    destination: p.des,
-                    isDelayed: p.dly === true || p.dly === 'true'
-                }))
-                // No numeric countdown (CTA's 'DLY') means no estimate: drop
-                // it here, before the sort and slice, so it uses no slot.
+                .map(p => {
+                    const countdown = parseBusCountdown(p.prdctdn);
+                    return {
+                        minutes: countdown === null ? null : minutesAfterAge(countdown, age),
+                        destination: p.des,
+                        isDelayed: p.dly === true || p.dly === 'true'
+                    };
+                })
+                // No numeric countdown (CTA's 'DLY') means no estimate, and an
+                // aged one below 0 has left: drop both here, before the sort
+                // and slice, so they use no slot.
                 .filter(a => a.minutes !== null)
                 .sort((a, b) => a.minutes - b.minutes)
                 .slice(0, 3);
@@ -247,7 +261,9 @@ class TransitService {
         });
     }
 
-    parseTrainArrivals(raw, nowMs) {
+    /** `ageMinutes`: as in parseBusPredictions; subtracted from the minutes measured against the reference time. */
+    parseTrainArrivals(raw, nowMs, ageMinutes = 0) {
+        const age = wholeMinutes(ageMinutes);
         const etas = asList(raw && raw.ctatt && raw.ctatt.eta);
         // Reference time, in order: a finite nowMs, a tmst that parses, the
         // clock. A garbage tmst must not make every minutes NaN (that drops
@@ -258,19 +274,24 @@ class TransitService {
         return STOPS.rail.lines.map(lineCfg => {
             const arrivals = etas
                 .filter(e => e.rt === lineCfg.route && e.stpId === lineCfg.platformStopId)
-                .map(e => ({
+                .map(e => {
                     // new Date(null) is the epoch, not NaN, so only parse a
                     // non-empty string; anything else has no usable arrival time.
-                    minutes: typeof e.arrT === 'string' && e.arrT
-                        ? Math.max(0, Math.round((new Date(e.arrT).getTime() - now) / 60000))
-                        : NaN,
-                    destination: e.destNm,
-                    isDelayed: e.isDly === '1',
-                    isApproaching: e.isApp === '1'
-                }))
+                    const minutes = typeof e.arrT === 'string' && e.arrT
+                        ? Math.round((new Date(e.arrT).getTime() - now) / 60000)
+                        : NaN;
+                    return {
+                        minutes: Number.isFinite(minutes) ? minutesAfterAge(minutes, age) : null,
+                        destination: e.destNm,
+                        isDelayed: e.isDly === '1',
+                        // "Approaching" was true when the data was fetched.
+                        isApproaching: age === 0 && e.isApp === '1'
+                    };
+                })
                 // An entry without a usable time would show as NaN (null in
-                // JSON) and sort unpredictably; show the good rows instead.
-                .filter(a => Number.isFinite(a.minutes))
+                // JSON) and sort unpredictably, and an aged one below 0 has
+                // left; show the good rows instead.
+                .filter(a => a.minutes !== null)
                 .sort((a, b) => a.minutes - b.minutes)
                 .slice(0, 3);
             return {
@@ -310,8 +331,9 @@ class TransitService {
             this.fetchWithFallback('alerts', () => this.fetchAlerts(), 'alerts.json')
         ]);
 
-        const bus = this.parseBusPredictions(busRaw);
-        const rail = this.parseTrainArrivals(trainRaw);
+        // Countdowns are relative to the fetch: subtract the cache's age.
+        const bus = this.parseBusPredictions(busRaw, ageMinutesOf(busRaw._ageMs));
+        const rail = this.parseTrainArrivals(trainRaw, undefined, ageMinutesOf(trainRaw._ageMs)); // undefined nowMs: measure against the reply's tmst
         const alerts = this.parseAlerts(alertsRaw);
 
         const hasAnyArrivals = bus.some(s => s.arrivals.length > 0) || rail.some(l => l.arrivals.length > 0);

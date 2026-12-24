@@ -251,6 +251,130 @@ async function runTests() {
         await new Promise((resolve) => server.close(resolve));
     }
 
+    console.log('\nA cut or trickling reply must not hang the fetch:');
+    // Cut: send half of a promised body, then drop the socket. Trickle: one
+    // byte every 50 ms for ever. Both used to leave the promise pending.
+    let mode = 'cut';
+    const trickleTimers = new Set();
+    const badServer = http.createServer((req, res) => {
+        if (mode === 'cut') {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '1000' });
+            res.write('{"themes": [');
+            setTimeout(() => req.socket.destroy(), 20);
+        } else {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            const timer = setInterval(() => { if (!res.destroyed) res.write(' '); }, 50);
+            trickleTimers.add(timer);
+            res.on('close', () => { clearInterval(timer); trickleTimers.delete(timer); });
+        }
+    });
+    await new Promise((resolve) => badServer.listen(0, '127.0.0.1', resolve));
+    const badUrl = `http://127.0.0.1:${badServer.address().port}/last_digest.json`;
+    const makeBadSvc = (requestTimeout) => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rss-test-'));
+        return {
+            svc: new RssService({ digestUrl: badUrl, cacheDir: dir, requestTimeout }),
+            file: path.join(dir, 'rss_cache.json')
+        };
+    };
+    const TOO_LONG = Symbol('still pending');
+    const within = (promise, ms) => {
+        let timer;
+        const limit = new Promise((resolve) => { timer = setTimeout(() => resolve(TOO_LONG), ms); });
+        return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+    };
+    const origWarn3 = console.warn;
+    console.warn = () => {};
+    try {
+        mode = 'cut';
+        let b = makeBadSvc(300);
+        fs.writeFileSync(b.file, JSON.stringify(GOOD));
+        fs.utimesSync(b.file, old, old);
+        let before = fs.readFileSync(b.file, 'utf8');
+        let mtimeBefore = fs.statSync(b.file).mtimeMs;
+        let started = Date.now();
+        let r = await within(b.svc.getRssData(), 2000);
+        assert(r !== TOO_LONG, 'cut reply: getRssData settles');
+        assert(r !== TOO_LONG && r.source === 'expired-cache' && isGood(r), 'cut reply + old good cache -> expired-cache');
+        assert(Date.now() - started < 2000, 'cut reply settles in under 2 s');
+        assert(fs.readFileSync(b.file, 'utf8') === before && fs.statSync(b.file).mtimeMs === mtimeBefore,
+            'cut reply leaves the cache file unchanged');
+
+        b = makeBadSvc(300);
+        r = await within(b.svc.getRssData(), 2000);
+        assert(r !== TOO_LONG && r.source === 'fixture', 'cut reply, no cache -> fixture');
+        assert(!fs.existsSync(b.file), 'cut reply, no cache -> nothing written');
+
+        mode = 'trickle';
+        b = makeBadSvc(100);
+        fs.writeFileSync(b.file, JSON.stringify(GOOD));
+        fs.utimesSync(b.file, old, old);
+        started = Date.now();
+        r = await within(b.svc.getRssData(), 2000);
+        assert(r !== TOO_LONG && r.source === 'expired-cache' && isGood(r), 'trickling reply + old good cache -> expired-cache');
+        assert(Date.now() - started < 2000, 'trickling reply settles in under 2 s');
+
+        // requestTimeout is read at call time: change it after construction.
+        b = makeBadSvc(60000);
+        b.svc.requestTimeout = 100;
+        started = Date.now();
+        r = await within(b.svc.getRssData(), 2000);
+        assert(r !== TOO_LONG && Date.now() - started < 2000, 'requestTimeout changed after construction is honoured');
+    } finally {
+        console.warn = origWarn3;
+        for (const timer of trickleTimers) clearInterval(timer);
+        badServer.closeAllConnections();
+        await new Promise((resolve) => badServer.close(resolve));
+    }
+
+    console.log('\nNo hand-written request code left:');
+    // Spec 60: covers all five services that moved to http-get.js, kept here
+    // because rss-service.test.js is the one test file that can reach all of them.
+    for (const file of ['weather-service.js', 'transit-service.js', 'todoist-service.js', 'fitness-service.js', 'rss-service.js']) {
+        const source = fs.readFileSync(path.join(__dirname, file), 'utf8');
+        assert(!source.includes('https.get(') && !source.includes('http.get('), `${file} has no https.get( / http.get(`);
+    }
+
+    console.log('\nShared cache chain (feed-cache.js):');
+    {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rss-test-'));
+        const svc = new RssService({ digestUrl: 'http://127.0.0.1:1/x', cacheDir: dir });
+        let fetches = 0;
+        svc.fetchDigest = async () => {
+            fetches++;
+            await new Promise(resolve => setTimeout(resolve, 20));
+            return { themes: [{ title: 'T', summary: 'S', items: [] }] };
+        };
+        const three = await Promise.all([svc.getRssData(), svc.getRssData(), svc.getRssData()]);
+        assert(fetches === 1, '3 calls at once with a cold cache make 1 fetch');
+        assert(three.every(x => x.source === 'api'), 'all 3 calls get the live result');
+        assert(new Set(three).size === 3, 'each call gets its own result object');
+
+        // A still-fresh rss_cache.json holding {} (written before spec 49) is not a digest.
+        const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'rss-test-'));
+        const svc2 = new RssService({ digestUrl: 'http://127.0.0.1:1/x', cacheDir: dir2 });
+        fs.writeFileSync(path.join(dir2, 'rss_cache.json'), '{}');
+        fetches = 0;
+        svc2.fetchDigest = async () => {
+            fetches++;
+            return { themes: [{ title: 'Live', summary: 'S', items: [] }] };
+        };
+        const healed = await svc2.getRssData();
+        assert(fetches === 1 && healed.source === 'api' && healed.themes[0].title === 'Live',
+            'a fresh {} cache file leads to a live fetch');
+        const quiet = console.warn;
+        console.warn = () => {};
+        try {
+            fs.writeFileSync(path.join(dir2, 'rss_cache.json'), '{}');
+            const old = new Date(Date.now() - 24 * 3600 * 1000);
+            fs.utimesSync(path.join(dir2, 'rss_cache.json'), old, old);
+            svc2.fetchDigest = async () => { throw new Error('down'); };
+            assert((await svc2.getRssData()).source === 'fixture', 'an old {} cache with the feed down -> fixture');
+        } finally {
+            console.warn = quiet;
+        }
+    }
+
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     if (testsFailed > 0) process.exit(1);
 }

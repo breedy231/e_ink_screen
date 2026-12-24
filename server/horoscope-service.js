@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
-const http = require('http');
-const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const { httpGet } = require('./http-get');
+const { feedCacheFor } = require('./feed-cache');
+const { reporterFor } = require('./feed-health');
 
 /**
  * Horoscope Service Module — the Chicago Sun-Times' daily Georgia Nicols
@@ -99,42 +100,34 @@ class HoroscopeService {
         this.retryMs = options.retryMs ?? config.HOROSCOPE_RETRY_MS;
         this.requestTimeout = options.requestTimeout || 15000;
         this.useFixtures = options.useFixtures || false;
+        this.health = options.health || null; // FeedHealth (feed-health.js); none = report nothing
 
         // Last live attempt that did NOT yield today's column. Throttles
         // re-fetching a ~1 MB feed on every BYOS poll while the item is late.
         this._lastMissAt = 0;
+        this.feed = null; // FeedCache, see feedCache()
 
-        // The cache folder is created on first write (ensureCacheDir), not here,
+        // The cache folder is created on first write (FeedCache.write), not here,
         // so constructing a service touches nothing on disk.
-    }
-
-    /** Create the cache folder right before a write; constructors never do. */
-    ensureCacheDir() {
-        fs.mkdirSync(this.cacheDir, { recursive: true });
     }
 
     getCacheFilePath() {
         return path.join(this.cacheDir, 'horoscope_cache.json');
     }
 
+    /** Cache file access only: freshness here is by date, so loadFeed does not fit. */
+    feedCache() {
+        // ttlMs is unused: freshness here is by date, so isFresh() is never called.
+        this.feed = feedCacheFor(this.feed, { label: 'Horoscope', file: this.getCacheFilePath(), ttlMs: 0 });
+        return this.feed;
+    }
+
     loadCachedData() {
-        try {
-            return JSON.parse(fs.readFileSync(this.getCacheFilePath(), 'utf8'));
-        } catch (error) {
-            return null;
-        }
+        return this.feedCache().read();
     }
 
     saveCachedData(data) {
-        // Temp + rename: a torn write must not fall through to the fixture.
-        const file = this.getCacheFilePath();
-        try {
-            this.ensureCacheDir();
-            fs.writeFileSync(`${file}.tmp`, JSON.stringify(data));
-            fs.renameSync(`${file}.tmp`, file);
-        } catch (error) {
-            console.warn(`Failed to save horoscope cache: ${error.message}`);
-        }
+        return this.feedCache().write(data);
     }
 
     loadFixtureFeed() {
@@ -147,46 +140,19 @@ class HoroscopeService {
         }).format(now);
     }
 
-    fetchFeed(url = this.feedUrl, redirects = 0) {
-        if (!url) return Promise.resolve(null);
-        return new Promise((resolve, reject) => {
-            const client = url.startsWith('https:') ? https : http;
-            const req = client.get(url, {
-                timeout: this.requestTimeout,
-                headers: {
-                    'User-Agent': 'kindle-dashboard/1.0 (personal e-ink display; RSS reader)',
-                    Accept: 'application/rss+xml, application/xml;q=0.9, */*;q=0.1'
-                }
-            }, (res) => {
-                if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location) {
-                    res.resume();
-                    if (redirects >= MAX_REDIRECTS) {
-                        reject(new Error('Horoscope feed: too many redirects'));
-                        return;
-                    }
-                    resolve(this.fetchFeed(new URL(res.headers.location, url).toString(), redirects + 1));
-                    return;
-                }
-                if (res.statusCode !== 200) {
-                    res.resume();
-                    reject(new Error(`Horoscope feed returned HTTP ${res.statusCode}`));
-                    return;
-                }
-                let size = 0;
-                const chunks = [];
-                res.on('data', (chunk) => {
-                    size += chunk.length;
-                    if (size > MAX_FEED_BYTES) {
-                        req.destroy(new Error('Horoscope feed exceeded size cap'));
-                        return;
-                    }
-                    chunks.push(chunk);
-                });
-                res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-            });
-            req.on('timeout', () => req.destroy(new Error('Horoscope feed request timed out')));
-            req.on('error', (error) => reject(new Error(`Horoscope feed request failed: ${error.message}`)));
+    async fetchFeed(url = this.feedUrl) {
+        if (!url) return null;
+        const body = await httpGet(url, {
+            label: 'Horoscope feed',
+            idleTimeoutMs: this.requestTimeout,
+            maxRedirects: MAX_REDIRECTS,
+            maxBytes: MAX_FEED_BYTES,
+            headers: {
+                'User-Agent': 'kindle-dashboard/1.0 (personal e-ink display; RSS reader)',
+                Accept: 'application/rss+xml, application/xml;q=0.9, */*;q=0.1'
+            }
         });
+        return body.toString('utf8');
     }
 
     // ---- parsing (pure) ----
@@ -352,14 +318,25 @@ class HoroscopeService {
         }
 
         const cached = this.loadCachedData();
-        if (cached && cached.date === today) return wrap(cached, 'cache');
+        const report = reporterFor(this.health, 'horoscope');
+        if (cached && cached.date === today) {
+            if (report) report({ outcome: 'cached', ageMs: this.feedCache().ageMs() });
+            return wrap(cached, 'cache');
+        }
 
         if (now.getTime() - this._lastMissAt >= this.retryMs) {
             try {
                 const xml = await this.fetchFeed();
                 const parsed = xml ? this.parseFeed(xml, today) : null;
+                // No address: nothing was tried. An empty reply is a failure. A feed with
+                // no column at all (null parse) is "not out yet": neither ok nor failed,
+                // so nothing is reported.
+                if (report && !xml) {
+                    report(this.feedUrl ? { outcome: 'failed', error: 'empty feed body' } : { outcome: 'unconfigured' });
+                }
                 if (parsed && (!cached || parsed.date >= cached.date)) {
                     this.saveCachedData(parsed);
+                    if (report) report({ outcome: 'ok' }); // a parsed column means the feed works
                     if (parsed.date !== today) this._lastMissAt = now.getTime();
                     return wrap(parsed, 'api');
                 }
@@ -367,6 +344,7 @@ class HoroscopeService {
             } catch (error) {
                 this._lastMissAt = now.getTime();
                 console.warn(`Horoscope feed failed: ${error.message}`);
+                if (report) report({ outcome: 'failed', error });
             }
         }
 

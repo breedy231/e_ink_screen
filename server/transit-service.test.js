@@ -263,7 +263,9 @@ async function runBadBodyEndToEndTests() {
         dirs.push(dir);
         const cacheFile = path.join(dir, 'transit_bus_cache.json');
         fs.writeFileSync(cacheFile, JSON.stringify(goodCache));
-        const old = new Date(Date.now() - 3600 * 1000);
+        // 2 minutes old (spec 65): past the 60 s timeout, but young enough that
+        // its 5-minute bus is still on the way once the age is subtracted.
+        const old = new Date(Date.now() - 2 * 60 * 1000);
         fs.utimesSync(cacheFile, old, old);
         const before = fs.readFileSync(cacheFile, 'utf8');
         const data = await makeService(dir).getTransitData();
@@ -365,6 +367,8 @@ async function runTests() {
 
     runBadBodyTests(service);
     await runBadBodyEndToEndTests();
+    await runSharedCacheTests();
+    await runAgeTests(service);
 
     // Cleanup test cache dirs
     for (const dir of ['transit-test', 'transit-test-latenight']) {
@@ -375,6 +379,219 @@ async function runTests() {
     console.log('═══════════════════════════════════════════');
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     if (testsFailed > 0) process.exit(1);
+}
+
+// ---- spec 64: shared cache chain (feed-cache.js) ----
+async function runSharedCacheTests() {
+    console.log('Shared cache chain (feed-cache.js):');
+    const quiet = async (fn) => {
+        const warn = console.warn;
+        console.warn = () => {};
+        try { return await fn(); } finally { console.warn = warn; }
+    };
+    const newDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'transit-shared-'));
+    const dirs = [];
+    const make = (options = {}) => {
+        const dir = newDir();
+        dirs.push(dir);
+        return new TransitService({ cacheDir: dir, busApiKey: 'fake-key', trainApiKey: 'fake-key', cacheTimeout: 60000, ...options });
+    };
+    const fail = () => Promise.reject(new Error('network down'));
+    const busBody = loadFixture('bus-predictions.json');
+
+    // Torn cache file, fetch fails: same result as no cache, no throw.
+    {
+        const torn = make();
+        fs.writeFileSync(torn.getCacheFilePath('bus'), '{"bustime-response": {"prd": [');
+        const bare = make();
+        const a = await quiet(() => torn.fetchWithFallback('bus', fail, 'bus-predictions.json'));
+        const b = await quiet(() => bare.fetchWithFallback('bus', fail, 'bus-predictions.json'));
+        assert(a._source === 'fixture' && b._source === 'fixture', 'torn cache file + failed fetch -> fixture, same as no cache');
+        assert(JSON.stringify(a) === JSON.stringify(b), 'and the same result');
+    }
+
+    // Write leaves no .tmp; file name unchanged.
+    {
+        const svc = make();
+        await svc.fetchWithFallback('bus', async () => busBody, 'bus-predictions.json');
+        const file = svc.getCacheFilePath('bus');
+        assert(path.basename(file) === 'transit_bus_cache.json' && fs.existsSync(file), 'cache file keeps its name');
+        assert(!fs.existsSync(`${file}.tmp`), 'no temp file left behind');
+    }
+
+    // 3 calls at once, cold cache: one fetch per source.
+    {
+        const svc = make();
+        const counts = { bus: 0, train: 0, alerts: 0 };
+        const slow = (name, body) => async () => {
+            counts[name]++;
+            await new Promise(resolve => setTimeout(resolve, 20));
+            return body;
+        };
+        svc.fetchBusPredictions = slow('bus', busBody);
+        svc.fetchTrainArrivals = slow('train', loadFixture('train-arrivals.json'));
+        svc.fetchAlerts = slow('alerts', loadFixture('alerts.json'));
+        const three = await Promise.all([svc.getTransitData(), svc.getTransitData(), svc.getTransitData()]);
+        assert(counts.bus === 1 && counts.train === 1 && counts.alerts === 1, '3 calls at once: one fetch per source');
+        assert(three.every(d => d.bus.source === 'api' && d.rail.source === 'api'), 'all 3 calls get the live result');
+        assert(new Set(three).size === 3, 'each call gets its own result object');
+    }
+
+    // _ageMs and _source for each branch; /api/transit output has no _ageMs.
+    {
+        const svc = make();
+        const api = await svc.fetchWithFallback('bus', async () => busBody, 'bus-predictions.json');
+        assert(api._source === 'api' && api._ageMs === 0, 'api: _ageMs is 0');
+        const cached = await svc.fetchWithFallback('bus', fail, 'bus-predictions.json');
+        assert(cached._source === 'cache' && cached._ageMs >= 0 && cached._ageMs < 5000, 'cache: _ageMs is the file age');
+        const when = new Date(Date.now() - 120000);
+        fs.utimesSync(svc.getCacheFilePath('bus'), when, when);
+        const expired = await quiet(() => svc.fetchWithFallback('bus', fail, 'bus-predictions.json'));
+        assert(expired._source === 'expired-cache' && expired._ageMs >= 119000 && expired._ageMs < 130000, 'expired-cache: _ageMs is the file age');
+        const fixture = await quiet(() => make().fetchWithFallback('bus', fail, 'bus-predictions.json'));
+        assert(fixture._source === 'fixture' && fixture._ageMs === 0, 'fixture: _ageMs is 0');
+        const forced = make({ useFixtures: true });
+        const f2 = await forced.fetchWithFallback('bus', async () => busBody, 'bus-predictions.json');
+        assert(f2._source === 'fixture' && !fs.existsSync(forced.getCacheFilePath('bus')), 'useFixtures never touches the cache');
+
+        const out = await quiet(() => svc.getTransitData());
+        assert(!JSON.stringify(out).includes('_ageMs'), '_ageMs does not reach the getTransitData output');
+        assert(['rail', 'bus', 'alerts', 'hasAnyArrivals', '_timestamp'].join() === Object.keys(out).join(), 'getTransitData has the same keys as before');
+    }
+
+    // A cache file that is JSON but not that source's reply is refused (all 3 sources).
+    {
+        for (const [source, fixtureName, fetchFn] of [
+            ['bus', 'bus-predictions.json', async () => busBody],
+            ['train', 'train-arrivals.json', async () => loadFixture('train-arrivals.json')],
+            ['alerts', 'alerts.json', async () => loadFixture('alerts.json')]
+        ]) {
+            const svc = make();
+            fs.writeFileSync(svc.getCacheFilePath(source), '{}');
+            const live = await svc.fetchWithFallback(source, fetchFn, fixtureName);
+            assert(live._source === 'api', `${source}: fresh {} cache + working fetch -> api`);
+            const dead = make();
+            fs.writeFileSync(dead.getCacheFilePath(source), '{}');
+            const down = await quiet(() => dead.fetchWithFallback(source, fail, fixtureName));
+            assert(down._source === 'fixture', `${source}: fresh {} cache + failed fetch -> fixture`);
+        }
+    }
+
+    // The old public methods still work.
+    {
+        const svc = make();
+        assert(svc.isCacheValid('alerts') === false && svc.loadCachedData('alerts') === null, 'no file: not valid, null');
+        svc.saveCachedData('alerts', { a: 1 });
+        assert(svc.isCacheValid('alerts') === true && svc.loadCachedData('alerts').a === 1, 'save then load round-trips');
+    }
+    for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+    console.log();
+}
+
+// ---- spec 65: cached countdowns keep counting down ----
+async function runAgeTests(service) {
+    console.log('Spec 65: arrivals are reduced by the age of the cached data');
+    const busPrd = (...mins) => ({ 'bustime-response': { prd: mins.map((m, i) => ({ ...GOOD_BUS, vid: String(i), prdctdn: String(m) })) } });
+    const bus8 = (raw, age) => busFor(service.parseBusPredictions(raw, age), '8').arrivals.map(a => a.minutes);
+    const json = (x) => JSON.stringify(x);
+
+    // Bus: the table in the spec (ageMinutes = floor(_ageMs / 60000)).
+    assert(json(bus8(busPrd(5, 19, '-2'))) === '[0,5,19]', 'bus age 0: -2 is shown as 0, as before');
+    assert(json(bus8(busPrd(5, 19, '-2'), 0)) === '[0,5,19]', 'bus age 0 given explicitly: same');
+    assert(json(bus8(busPrd(5, 19), 4)) === '[1,15]', 'bus age 4 (4 min 59 s): 1, 15');
+    assert(json(bus8(busPrd(5, 19), 5)) === '[0,14]', 'bus age 5: 0 stays, 14');
+    assert(json(bus8(busPrd(5, 19), 6)) === '[13]', 'bus age 6: the bus that left is dropped');
+    assert(json(bus8(busPrd(1, 2, 10, 11, 12), 6)) === '[4,5,6]', 'bus age 6: dropped rows free slots, later buses move up');
+    assert(json(bus8(busPrd(5, 19), 180)) === '[]', 'bus age 3 h: none');
+    assert(json(bus8(busPrd('-2', 5), 1)) === '[4]', 'bus age 1: a negative countdown is not clamped to 0 first, so it is dropped');
+    assert(json(bus8({ 'bustime-response': { prd: [{ ...GOOD_BUS, prdctdn: 'DUE' }] } }, 1)) === '[]', 'bus age 1: DUE (0) has left');
+    assert(json(bus8({ 'bustime-response': { prd: [{ ...GOOD_BUS, prdctdn: 'DUE' }] } }, 0)) === '[0]', 'bus age 0: DUE stays 0');
+    for (const bad of [undefined, null, NaN, -5, Infinity, 'x']) {
+        assert(json(bus8(busPrd(5, 19), bad)) === '[5,19]', `bus age ${String(bad)} is treated as 0`);
+    }
+    const stopsAfter = service.parseBusPredictions(busPrd(5), 180);
+    assert(stopsAfter.length === STOPS.bus.length && stopsAfter.every(s => s.label && s.stopName), 'bus: every stop is still listed with its label');
+
+    // Rail: fixture times against the reply's own tmst. Red 3, 12; Brown 6, 20.
+    const trainRaw = loadFixture('train-arrivals.json');
+    const lineMins = (raw, route, age, nowMs) => service.parseTrainArrivals(raw, nowMs, age).find(l => l.route === route).arrivals.map(a => a.minutes);
+    assert(json(lineMins(trainRaw, 'Red', 0)) === '[3,12]', 'rail age 0: Red 3, 12');
+    assert(json(lineMins(trainRaw, 'Red', 4)) === '[8]', 'rail age 4: Red 3 has left, 12 -> 8');
+    assert(json(lineMins(trainRaw, 'Red', 5)) === '[7]', 'rail age 5: Red 7');
+    assert(json(lineMins(trainRaw, 'Brn', 4)) === '[2,16]', 'rail age 4: Brown 2, 16');
+    assert(json(lineMins(trainRaw, 'Brn', 5)) === '[1,15]', 'rail age 5: Brown 1, 15');
+    assert(json(lineMins(trainRaw, 'Brn', 6)) === '[0,14]', 'rail age 6: Brown 0 stays, 14');
+    assert(json(lineMins(trainRaw, 'Red', 6)) === '[6]', 'rail age 6: Red 6');
+    assert(json(lineMins(trainRaw, 'Red', 180)) === '[]' && json(lineMins(trainRaw, 'Brn', 180)) === '[]', 'rail age 3 h: none');
+    const lines180 = service.parseTrainArrivals(trainRaw, undefined, 180);
+    assert(lines180.length === STOPS.rail.lines.length && lines180.every(l => l.label), 'rail: every line is still listed with its label');
+
+    // Rail age 0 keeps today's clamp; age > 0 uses the unclamped number.
+    const late = { ctatt: { tmst: '2026-08-10T08:32:00', eta: [
+        { ...GOOD_TRAIN, arrT: '2026-08-10T08:30:00', isApp: '0' },
+        { ...GOOD_TRAIN, arrT: '2026-08-10T08:35:00', isApp: '0' }
+    ] } };
+    assert(json(lineMins(late, 'Red', 0)) === '[0,3]', 'rail age 0: a train 2 min past is shown as 0');
+    assert(json(lineMins(late, 'Red', 1)) === '[2]', 'rail age 1: the unclamped -2 is dropped, 3 -> 2');
+    assert(json(lineMins(trainRaw, 'Red', 2, new Date('2026-08-10T08:33:00').getTime())) === '[0,9]',
+        'rail: the age is subtracted on top of a given nowMs too');
+
+    // isApproaching
+    const approaching = (age) => service.parseTrainArrivals({ ctatt: { tmst: '2026-08-10T08:32:00', eta: [GOOD_TRAIN] } }, undefined, age)
+        .find(l => l.route === 'Red').arrivals.map(a => a.isApproaching);
+    assert(json(approaching(0)) === '[true]', 'isApproaching is kept at age 0');
+    assert(json(approaching(1)) === '[false]', 'isApproaching is false once the age is over 0');
+
+    // End to end with aged cache files.
+    const dirs = [];
+    const quiet = async (fn) => {
+        const warn = console.warn;
+        console.warn = () => {};
+        try { return await fn(); } finally { console.warn = warn; }
+    };
+    const aged = (ageSeconds, apiUp, cacheTimeout) => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'transit-age-'));
+        dirs.push(dir);
+        const svc = new TransitService({ cacheDir: dir, busApiKey: 'fake-key', trainApiKey: 'fake-key', cacheTimeout });
+        const bodies = { getpredictions: loadFixture('bus-predictions.json'), ttarrivals: trainRaw, alerts: loadFixture('alerts.json') };
+        svc.httpGetJson = async (url) => {
+            if (!apiUp) throw new Error('network down');
+            return bodies[Object.keys(bodies).find(k => url.includes(k))];
+        };
+        const when = new Date(Date.now() - ageSeconds * 1000);
+        for (const [name, body] of [['bus', bodies.getpredictions], ['train', trainRaw], ['alerts', bodies.alerts]]) {
+            const file = svc.getCacheFilePath(name);
+            fs.writeFileSync(file, JSON.stringify(body));
+            fs.utimesSync(file, when, when);
+        }
+        return svc;
+    };
+
+    const old = await quiet(() => aged(3 * 3600, false, 60000).getTransitData());
+    assert(old.bus.source === 'expired-cache' && old.rail.source === 'expired-cache', '3 h old, API down: expired-cache');
+    assert(old.bus.stops.every(s => s.arrivals.length === 0) && old.rail.lines.every(l => l.arrivals.length === 0), '3 h old: every arrivals list is empty');
+    assert(old.hasAnyArrivals === false, '3 h old: hasAnyArrivals is false');
+    assert(old.bus.stops.length === STOPS.bus.length && old.rail.lines.length === STOPS.rail.lines.length, '3 h old: stops and lines are still listed');
+
+    const fresh = await aged(120, true, 300000).getTransitData();
+    assert(fresh.bus.source === 'cache' && fresh.rail.source === 'cache', '2 min old and fresh: cache');
+    assert(json(busFor(fresh.bus.stops, '8').arrivals.map(a => a.minutes)) === '[3,17]', '2 min old: route 8 is 3, 17 (was 5, 19)');
+    assert(json(fresh.rail.lines.find(l => l.route === 'Red').arrivals.map(a => a.minutes)) === '[1,10]', '2 min old: Red is 1, 10 (was 3, 12)');
+    assert(fresh.bus.stops.every(s => s.label) && fresh.rail.lines.every(l => l.label), '2 min old: labels are kept');
+    assert(fresh.hasAnyArrivals === true, '2 min old: hasAnyArrivals is true');
+
+    const justUnder = await aged(299, true, 600000).getTransitData();
+    assert(json(busFor(justUnder.bus.stops, '8').arrivals.map(a => a.minutes)) === '[1,15]', '4 min 59 s old: route 8 is 1, 15');
+    const five = await aged(300, true, 600000).getTransitData();
+    assert(json(busFor(five.bus.stops, '8').arrivals.map(a => a.minutes)) === '[0,14]', '5 min old: route 8 is 0, 14');
+
+    const live = await aged(3600, true, 60000).getTransitData();
+    assert(live.bus.source === 'api' && json(busFor(live.bus.stops, '8').arrivals.map(a => a.minutes)) === '[5,19]', 'a live reply is not reduced');
+    const fx = await new TransitService({ cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'transit-age-')), useFixtures: true }).getTransitData();
+    assert(fx.bus.source === 'fixture' && json(busFor(fx.bus.stops, '8').arrivals.map(a => a.minutes)) === '[5,19]', 'a fixture is not reduced');
+
+    for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+    console.log();
 }
 
 runTests().catch(error => {

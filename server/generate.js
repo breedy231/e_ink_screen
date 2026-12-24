@@ -14,6 +14,7 @@ const TodoistService = require('./todoist-service');
 const FitnessService = require('./fitness-service');
 const RssService = require('./rss-service');
 const HoroscopeService = require('./horoscope-service');
+const { FeedHealth } = require('./feed-health');
 
 /**
  * Unified dashboard generation pipeline — the single implementation shared
@@ -70,12 +71,16 @@ function createServices(options = {}) {
     // nothing is passed and each service keeps its own default path.
     const root = options.cacheRoot;
     const dir = (sub) => (root ? { cacheDir: sub ? path.join(root, sub) : root } : {});
+    // One tracker for every feed service. It is not part of the returned object,
+    // which holds only services; a caller that wants it passes its own in.
+    const health = options.health || new FeedHealth();
     return {
         weather: new WeatherService({
             latitude: config.LATITUDE,
             longitude: config.LONGITUDE,
             timezone: config.TIMEZONE,
             mockData,
+            health,
             ...dir()
         }),
         pokemon: new PokemonService({
@@ -87,6 +92,7 @@ function createServices(options = {}) {
             calendarUrl: config.CALENDAR_URL,
             timezone: config.TIMEZONE,
             mockData,
+            health,
             ...dir()
         }),
         trmnl: new TrmnlService({
@@ -101,12 +107,13 @@ function createServices(options = {}) {
             busApiKey: config.CTA_BUS_API_KEY,
             trainApiKey: config.CTA_TRAIN_API_KEY,
             cacheTimeout: config.TRANSIT_CACHE_TTL_MS,
+            health,
             ...dir()
         }),
-        todoist: new TodoistService({ useFixtures: mockData, ...dir() }),
-        fitness: new FitnessService({ useFixtures: mockData, ...dir() }),
-        rss: new RssService({ useFixtures: mockData, ...dir() }),
-        horoscope: new HoroscopeService({ useFixtures: mockData, ...dir() })
+        todoist: new TodoistService({ useFixtures: mockData, health, ...dir() }),
+        fitness: new FitnessService({ useFixtures: mockData, health, ...dir() }),
+        rss: new RssService({ useFixtures: mockData, health, ...dir() }),
+        horoscope: new HoroscopeService({ useFixtures: mockData, health, ...dir() })
     };
 }
 

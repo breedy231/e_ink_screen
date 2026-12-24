@@ -10,6 +10,51 @@ const PokemonSelector = require('./pokemon-selector');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const http = require('http');
+
+// A tiny complete PNG: signature, filler, then an IEND chunk (no canvas needed).
+const PNG = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.from('not a real image body'),
+    Buffer.from([0, 0, 0, 0]), Buffer.from('IEND'), Buffer.from([0xae, 0x42, 0x60, 0x82])
+]);
+
+/**
+ * Loopback sprite server on 127.0.0.1:<random port>. `mode` picks the reply:
+ * 'png' (complete), 'cut' (3 bytes, then the socket is destroyed), 'html'.
+ * `requests` lists every request path.
+ */
+async function startSpriteServer() {
+    const state = { mode: 'png', requests: [] };
+    const sockets = new Set();
+    const server = http.createServer((req, res) => {
+        state.requests.push(req.url);
+        if (state.mode === 'cut') {
+            res.writeHead(200, { 'Content-Length': String(PNG.length) });
+            res.write(PNG.subarray(0, 3));
+            setTimeout(() => res.socket.destroy(), 30);
+        } else if (state.mode === 'html') {
+            res.writeHead(200, { 'Content-Type': 'text/html' });
+            res.end('<html>Rate limited, try later</html>');
+        } else {
+            res.writeHead(200, { 'Content-Type': 'image/png' });
+            res.end(PNG);
+        }
+    });
+    server.on('connection', (socket) => {
+        sockets.add(socket);
+        socket.on('close', () => sockets.delete(socket));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return {
+        url: `http://127.0.0.1:${server.address().port}`,
+        state,
+        close: async () => {
+            for (const socket of sockets) socket.destroy();
+            await new Promise((resolve) => server.close(resolve));
+        }
+    };
+}
 
 // Test utilities
 let testsPassed = 0;
@@ -85,28 +130,20 @@ async function runTests() {
     if (fs.existsSync(tempCacheDir)) {
         fs.rmSync(tempCacheDir, { recursive: true });
     }
-    const lazyService = new PokemonService({ cacheDir: tempCacheDir });
+    const spriteServer = await startSpriteServer();
+    const lazyService = new PokemonService({ cacheDir: tempCacheDir, spriteBaseUrl: spriteServer.url });
     assert(!fs.existsSync(tempCacheDir), 'Constructing the service creates no directory');
     assertEquals(await lazyService.cleanOldSprites(), 0, 'cleanOldSprites on a missing directory returns 0');
     assert(!fs.existsSync(tempCacheDir), 'Reading does not create the directory either');
 
-    // The sprite download is a stream, not a writeFileSync: stub https.get so
-    // no network is used, and check the folder appears with the file.
-    const https = require('https');
-    const { PassThrough } = require('stream');
-    const realGet = https.get;
-    https.get = (url, callback) => {
-        const body = new PassThrough();
-        const response = Object.assign(body, { statusCode: 200 });
-        setImmediate(() => { callback(response); body.end(Buffer.from('fake png bytes')); });
-        return { on() { return this; } };
-    };
+    // The download is written after the fetch, so the folder must appear with
+    // the file on the first download (loopback server, no network).
     try {
         const spritePath = await lazyService.downloadSprite(25);
         assert(fs.existsSync(tempCacheDir), 'First sprite download creates the directory');
         assert(fs.existsSync(spritePath), 'and writes the sprite into it');
     } finally {
-        https.get = realGet;
+        await spriteServer.close();
     }
     fs.rmSync(tempCacheDir, { recursive: true });
     console.log();
@@ -266,6 +303,95 @@ async function runTests() {
         }
     } else {
         console.log('  ⚠ Skipping seed test (pokemon-data.json not available)');
+    }
+    console.log();
+
+    // Test 15: downloads are checked, written whole, and never leave a broken file (spec 61)
+    console.log('Test 15: Sprite download is complete or nothing');
+    {
+        const server = await startSpriteServer();
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pokemon-sprite-test-'));
+        const makeService = (dir, extra = {}) => new PokemonService({
+            cacheDir: dir,
+            spriteBaseUrl: server.url,
+            historyFile: path.join(root, 'history.json'),
+            ...extra
+        });
+        const settle = async (promise) => {
+            const started = Date.now();
+            const result = await promise.then((value) => ({ value }), (error) => ({ error }));
+            return { ...result, ms: Date.now() - started };
+        };
+        const warn = console.warn;
+        console.warn = () => {};
+        try {
+            // complete PNG
+            let dir = path.join(root, 'ok');
+            let svc = makeService(dir);
+            let r = await settle(svc.downloadSprite(25));
+            assertEquals(r.value, svc.getSpritePaths(25).raw, 'complete PNG: resolves the raw path');
+            assert(r.value && fs.readFileSync(r.value).equals(PNG), 'complete PNG: bytes match');
+            assert(!fs.existsSync(`${r.value}.tmp`), 'complete PNG: no .tmp left');
+            assertEquals(server.state.requests[0], '/25.png', 'pixel sprites are fetched from <base>/<id>.png');
+
+            // artwork URL
+            svc = makeService(path.join(root, 'art'), { spriteType: 'artwork' });
+            await settle(svc.downloadSprite(7));
+            assertEquals(server.state.requests[server.state.requests.length - 1], '/other/official-artwork/7.png', 'artwork sprites use the official-artwork path');
+
+            // cut after 3 bytes
+            server.state.mode = 'cut';
+            dir = path.join(root, 'cut');
+            svc = makeService(dir);
+            r = await settle(svc.downloadSprite(25));
+            assert(r.error && r.ms < 2000, `cut after 3 bytes: rejects under 2s (${r.ms}ms)`);
+            assert(!fs.existsSync(svc.getSpritePaths(25).raw), 'cut after 3 bytes: no raw file');
+            assert(!fs.existsSync(`${svc.getSpritePaths(25).raw}.tmp`), 'cut after 3 bytes: no .tmp file');
+
+            // 200 with HTML
+            server.state.mode = 'html';
+            dir = path.join(root, 'html');
+            svc = makeService(dir);
+            r = await settle(svc.downloadSprite(25));
+            assert(r.error && /complete PNG/.test(r.error.message), `200 with HTML rejects (${r.error && r.error.message})`);
+            assert(!fs.existsSync(svc.getSpritePaths(25).raw), 'HTML: no raw file');
+            assert(!fs.existsSync(`${svc.getSpritePaths(25).raw}.tmp`), 'HTML: no .tmp file');
+
+            // a 3-byte raw file already on disk, healthy server
+            server.state.mode = 'png';
+            dir = path.join(root, 'stale');
+            fs.mkdirSync(dir, { recursive: true });
+            svc = makeService(dir);
+            fs.writeFileSync(svc.getSpritePaths(25).raw, Buffer.from([1, 2, 3]));
+            r = await settle(svc.downloadSprite(25));
+            assert(r.value && fs.readFileSync(svc.getSpritePaths(25).raw).equals(PNG), '3-byte raw file on disk: downloaded again, complete');
+
+            // a complete raw file on disk: no request
+            const before = server.state.requests.length;
+            r = await settle(svc.downloadSprite(25));
+            assertEquals(r.value, svc.getSpritePaths(25).raw, 'complete raw file on disk: reused');
+            assertEquals(server.state.requests.length, before, 'complete raw file on disk: no request made');
+
+            // cut reply through getTodaysPokemonSprite(): error state, no throw
+            server.state.mode = 'cut';
+            svc = makeService(path.join(root, 'daily'));
+            const daily = await settle(svc.getTodaysPokemonSprite());
+            assert(!daily.error, 'cut reply through getTodaysPokemonSprite() does not throw');
+            assertEquals(daily.value && daily.value.source, 'error', 'cut reply: source is error');
+            assertEquals(daily.value && daily.value.spritePath, null, 'cut reply: spritePath is null');
+            assert(daily.ms < 2000, `cut reply: settles under 2s (${daily.ms}ms)`);
+        } finally {
+            console.warn = warn;
+            await server.close();
+            fs.rmSync(root, { recursive: true, force: true });
+        }
+    }
+    console.log();
+
+    console.log('No hand-written request code left (spec 61):');
+    for (const file of ['pokemon-service.js', 'horoscope-service.js']) {
+        const source = fs.readFileSync(path.join(__dirname, file), 'utf8');
+        assert(!source.includes('https.get(') && !source.includes('http.get('), `${file} has no https.get( / http.get(`);
     }
     console.log();
 

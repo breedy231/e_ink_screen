@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 
 const ical = require('node-ical');
-const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const { feedCacheFor, loadFeed } = require('./feed-cache');
+const { reporterFor } = require('./feed-health');
 
 /**
  * Calendar Service Module using iCal
@@ -22,6 +23,23 @@ function summaryText(summary) {
     return text.trim() || 'Untitled';
 }
 
+/**
+ * Pure: a failed calendar request -> a short message that is safe to log.
+ * The library's own messages can hold the full calendar address (it carries
+ * the secret token), so only these fixed phrases, a 3-digit HTTP status, or a
+ * plain A-Z_ error code from `cause` ever get through; never the original text.
+ */
+function safeFetchError(error) {
+    const isAbort = (e) => Boolean(e) && (e.name === 'TimeoutError' || e.name === 'AbortError');
+    if (isAbort(error) || (error && isAbort(error.cause))) return 'calendar request timed out';
+    const message = error && typeof error.message === 'string' ? error.message : '';
+    const status = /^(\d{3})(?!\d)/.exec(message);
+    if (status) return `calendar server answered ${status[1]}`;
+    const code = error && error.cause && error.cause.code;
+    if (typeof code === 'string' && /^[A-Z_]+$/.test(code)) return `calendar request failed ${code}`;
+    return 'calendar request failed';
+}
+
 // Per repeating event, per expansion window (8 days): hourly is 192, every 30
 // minutes is 384. Anything denser is not a calendar entry anyone reads.
 const MAX_INSTANCES_PER_EVENT = 500;
@@ -36,47 +54,39 @@ class CalendarService {
         this.cacheDir = options.cacheDir || path.join(__dirname, '..', 'cache');
         this.cacheTimeout = options.cacheTimeout || 15 * 60 * 1000; // 15 minutes
         this.mockData = options.mockData || false;
+        this.health = options.health || null; // FeedHealth (feed-health.js); none = report nothing
+        // Whole-request cap (connect, headers and body) for the calendar fetch.
+        this.feed = null; // FeedCache, see feedCache()
+        this.requestTimeout = options.requestTimeout || 20 * 1000;
 
-        // The cache folder is created on first write (ensureCacheDir), not here,
+        // The cache folder is created on first write (FeedCache.write), not here,
         // so constructing a service touches nothing on disk.
-    }
-
-    /** Create the cache folder right before a write; constructors never do. */
-    ensureCacheDir() {
-        fs.mkdirSync(this.cacheDir, { recursive: true });
     }
 
     getCacheFilePath() {
         return path.join(this.cacheDir, 'calendar_cache.json');
     }
 
+    /** The shared cache + fallback chain's cache object; rebuilt if the path or TTL changed. */
+    feedCache() {
+        this.feed = feedCacheFor(this.feed, {
+            label: 'Calendar',
+            file: this.getCacheFilePath(),
+            ttlMs: this.cacheTimeout
+        });
+        return this.feed;
+    }
+
     isCacheValid() {
-        try {
-            const cacheFile = this.getCacheFilePath();
-            if (!fs.existsSync(cacheFile)) return false;
-            const stat = fs.statSync(cacheFile);
-            return (Date.now() - stat.mtimeMs) < this.cacheTimeout;
-        } catch (error) {
-            return false;
-        }
+        return this.feedCache().isFresh();
     }
 
     loadCachedData() {
-        try {
-            const data = fs.readFileSync(this.getCacheFilePath(), 'utf8');
-            return JSON.parse(data);
-        } catch (error) {
-            return null;
-        }
+        return this.feedCache().read();
     }
 
     saveCachedData(data) {
-        try {
-            this.ensureCacheDir();
-            fs.writeFileSync(this.getCacheFilePath(), JSON.stringify(data));
-        } catch (error) {
-            console.warn(`Failed to save calendar cache: ${error.message}`);
-        }
+        return this.feedCache().write(data);
     }
 
     getMockCalendarData() {
@@ -102,7 +112,13 @@ class CalendarService {
      * Fetch raw calendar data from iCal URL
      */
     async fetchCalendarData(now = new Date()) {
-        const data = await ical.async.fromURL(this.calendarUrl);
+        // iCloud's "copy link" gives webcal://, which fetch cannot open: ask for
+        // the same address over https. Only the request changes.
+        const url = String(this.calendarUrl).trim().replace(/^webcal:\/\//i, 'https://');
+        // On failure, throw a fixed-phrase error with no `cause`: the library's
+        // message and cause can hold the private calendar address.
+        const data = await ical.async.fromURL(url, { signal: AbortSignal.timeout(this.requestTimeout) })
+            .catch((error) => { throw new Error(safeFetchError(error)); });
         const events = Object.values(data).filter(e => e.type === 'VEVENT');
         // Expand timed repeats over today..today+8 (see expansionWindow).
         const { windowStart, windowEnd } = this.expansionWindow(now);
@@ -268,30 +284,49 @@ class CalendarService {
      * node-ical used. start/end stay as they were for older readers.
      */
     mapEvents(vevents) {
-        return vevents.map((e) => {
-            const start = new Date(e.start);
-            const allDay = e.datetype === 'date';
-            // node-ical sets no `end` when the VEVENT has no DTEND. RFC 5545:
-            // a date-only event then lasts one day, a timed one has no length.
-            // Built from local fields: a DST day is 23 or 25 hours long.
-            let end = e.end == null ? null : new Date(e.end);
-            if (end === null || Number.isNaN(end.getTime())) {
-                end = allDay
-                    ? new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1)
-                    : new Date(start);
+        const out = [];
+        let noStart = 0;
+        let unreadable = 0;
+        for (const e of vevents) {
+            try {
+                const event = this.mapEvent(e);
+                if (event === null) noStart++;
+                else out.push(event);
+            } catch (error) {
+                unreadable++; // no title, no error text: either could hold private data
             }
-            const event = {
-                summary: summaryText(e.summary),
-                start: start.toISOString(),
-                end: end.toISOString(),
-                allDay
-            };
-            if (allDay) {
-                event.startDate = this.localDateKey(start);
-                event.endDate = this.localDateKey(end);
-            }
-            return event;
-        });
+        }
+        if (noStart > 0) console.warn(`Calendar: skipped ${noStart} event(s) with no usable start`);
+        if (unreadable > 0) console.warn(`Calendar: skipped ${unreadable} event(s) that could not be read`);
+        return out;
+    }
+
+    /** One VEVENT -> the cache shape, or null when its start is not a valid date. */
+    mapEvent(e) {
+        if (e.start == null) return null;
+        const start = new Date(e.start);
+        if (Number.isNaN(start.getTime())) return null;
+        const allDay = e.datetype === 'date';
+        // node-ical sets no `end` when the VEVENT has no DTEND. RFC 5545:
+        // a date-only event then lasts one day, a timed one has no length.
+        // Built from local fields: a DST day is 23 or 25 hours long.
+        let end = e.end == null ? null : new Date(e.end);
+        if (end === null || Number.isNaN(end.getTime())) {
+            end = allDay
+                ? new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1)
+                : new Date(start);
+        }
+        const event = {
+            summary: summaryText(e.summary),
+            start: start.toISOString(),
+            end: end.toISOString(),
+            allDay
+        };
+        if (allDay) {
+            event.startDate = this.localDateKey(start);
+            event.endDate = this.localDateKey(end);
+        }
+        return event;
     }
 
     /**
@@ -318,35 +353,37 @@ class CalendarService {
 
         if (!this.calendarUrl) {
             console.warn('CalendarService: no calendar URL configured (set CALENDAR_URL); showing empty calendar');
+            const report = reporterFor(this.health, 'calendar');
+            if (report) report({ outcome: 'unconfigured' });
             return this.getEmptyCalendarData();
         }
 
-        // Check cache first
-        if (this.isCacheValid()) {
-            const cachedData = this.loadCachedData();
-            if (cachedData) {
-                cachedData._source = 'cache';
-                return cachedData;
+        // Fresh cache -> live fetch -> expired cache (feed-cache.js); each caller
+        // gets its own copy, so setting _source on one cannot touch another.
+        // (A live reply cannot be a "bad body": fetchCalendarData builds `events`
+        // itself, so the only failure it reports is a failed or timed-out request.)
+        const { value, source } = await loadFeed({
+            cache: this.feedCache(),
+            fetch: () => this.fetchCalendarData(),
+            parse: (raw) => structuredClone(raw),
+            report: reporterFor(this.health, 'calendar'),
+            checkCached: (raw) => {
+                if (!raw || typeof raw !== 'object' || !Array.isArray(raw.events)) {
+                    throw new Error('no events list');
+                }
+                // formatForDashboard reads event.start on every entry.
+                if (!raw.events.every(e => e !== null && typeof e === 'object' && typeof e.start === 'string')) {
+                    throw new Error('an event has no start');
+                }
             }
+        });
+        if (value) {
+            value._source = source;
+            return value;
         }
 
-        try {
-            const data = await this.fetchCalendarData();
-            this.saveCachedData(data);
-            return data;
-        } catch (error) {
-            console.warn(`Calendar API failed: ${error.message}`);
-
-            // Try expired cache
-            const cachedData = this.loadCachedData();
-            if (cachedData) {
-                cachedData._source = 'expired-cache';
-                return cachedData;
-            }
-
-            // Fall back to mock
-            return { _source: 'mock', ...this.getMockCalendarData() };
-        }
+        // Fall back to mock
+        return { _source: 'mock', ...this.getMockCalendarData() };
     }
 
     /** "YYYY-MM-DD" of an instant as seen on the wall clock in this.timezone. */
@@ -528,3 +565,4 @@ class CalendarService {
 }
 
 module.exports = CalendarService;
+module.exports.safeFetchError = safeFetchError;
