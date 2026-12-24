@@ -39,13 +39,34 @@ function asList(x) {
 }
 
 // Bus countdown (CTA `prdctdn`) -> minutes, or null when there is no
-// numeric estimate. 'DUE' is 0. Negative values (delayed buses) clamp to 0,
-// like the rail parser does.
+// numeric estimate. 'DUE' is 0. Negative values (delayed buses) are returned
+// as they are; the caller clamps them to 0 (age 0) or drops them (aged data).
 function parseBusCountdown(v) {
     if (v === 'DUE') return 0;
-    if (typeof v === 'number') return Number.isFinite(v) ? Math.max(0, v) : null;
-    if (typeof v === 'string' && /^-?\d+$/.test(v.trim())) return Math.max(0, parseInt(v.trim(), 10));
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (typeof v === 'string' && /^-?\d+$/.test(v.trim())) return parseInt(v.trim(), 10);
     return null;
+}
+
+/** An age in whole minutes; anything that is not a positive finite number is 0. */
+function wholeMinutes(n) {
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+/** Whole minutes since the raw data was fetched, from the feed cache's `_ageMs`. */
+function ageMinutesOf(ageMs) {
+    return wholeMinutes(ageMs / 60000);
+}
+
+/**
+ * Minutes to show for a countdown measured when the data was fetched.
+ * Age 0: negatives show as 0, as always. Age over 0: subtract the age; a
+ * result below 0 means the vehicle has left, so return null (drop the row).
+ */
+function minutesAfterAge(minutes, ageMinutes) {
+    if (ageMinutes === 0) return Math.max(0, minutes);
+    const left = minutes - ageMinutes;
+    return left < 0 ? null : left;
 }
 
 class TransitService {
@@ -201,18 +222,28 @@ class TransitService {
 
     // ---- parsers (raw CTA shape -> our shape) ----
 
-    parseBusPredictions(raw) {
+    /**
+     * `ageMinutes`: how old the raw data is (default 0). Countdowns are
+     * relative to the fetch, so they are reduced by it; buses that have left
+     * are dropped before the sort and slice, so later buses move up.
+     */
+    parseBusPredictions(raw, ageMinutes = 0) {
+        const age = wholeMinutes(ageMinutes);
         const prds = asList(raw && raw['bustime-response'] && raw['bustime-response'].prd);
         return STOPS.bus.map(stopCfg => {
             const arrivals = prds
                 .filter(p => p.rt === stopCfg.route && p.stpid === stopCfg.stopId)
-                .map(p => ({
-                    minutes: parseBusCountdown(p.prdctdn),
-                    destination: p.des,
-                    isDelayed: p.dly === true || p.dly === 'true'
-                }))
-                // No numeric countdown (CTA's 'DLY') means no estimate: drop
-                // it here, before the sort and slice, so it uses no slot.
+                .map(p => {
+                    const countdown = parseBusCountdown(p.prdctdn);
+                    return {
+                        minutes: countdown === null ? null : minutesAfterAge(countdown, age),
+                        destination: p.des,
+                        isDelayed: p.dly === true || p.dly === 'true'
+                    };
+                })
+                // No numeric countdown (CTA's 'DLY') means no estimate, and an
+                // aged one below 0 has left: drop both here, before the sort
+                // and slice, so they use no slot.
                 .filter(a => a.minutes !== null)
                 .sort((a, b) => a.minutes - b.minutes)
                 .slice(0, 3);
@@ -227,7 +258,9 @@ class TransitService {
         });
     }
 
-    parseTrainArrivals(raw, nowMs) {
+    /** `ageMinutes`: as in parseBusPredictions; subtracted from the minutes measured against the reference time. */
+    parseTrainArrivals(raw, nowMs, ageMinutes = 0) {
+        const age = wholeMinutes(ageMinutes);
         const etas = asList(raw && raw.ctatt && raw.ctatt.eta);
         // Reference time, in order: a finite nowMs, a tmst that parses, the
         // clock. A garbage tmst must not make every minutes NaN (that drops
@@ -238,19 +271,24 @@ class TransitService {
         return STOPS.rail.lines.map(lineCfg => {
             const arrivals = etas
                 .filter(e => e.rt === lineCfg.route && e.stpId === lineCfg.platformStopId)
-                .map(e => ({
+                .map(e => {
                     // new Date(null) is the epoch, not NaN, so only parse a
                     // non-empty string; anything else has no usable arrival time.
-                    minutes: typeof e.arrT === 'string' && e.arrT
-                        ? Math.max(0, Math.round((new Date(e.arrT).getTime() - now) / 60000))
-                        : NaN,
-                    destination: e.destNm,
-                    isDelayed: e.isDly === '1',
-                    isApproaching: e.isApp === '1'
-                }))
+                    const minutes = typeof e.arrT === 'string' && e.arrT
+                        ? Math.round((new Date(e.arrT).getTime() - now) / 60000)
+                        : NaN;
+                    return {
+                        minutes: Number.isFinite(minutes) ? minutesAfterAge(minutes, age) : null,
+                        destination: e.destNm,
+                        isDelayed: e.isDly === '1',
+                        // "Approaching" was true when the data was fetched.
+                        isApproaching: age === 0 && e.isApp === '1'
+                    };
+                })
                 // An entry without a usable time would show as NaN (null in
-                // JSON) and sort unpredictably; show the good rows instead.
-                .filter(a => Number.isFinite(a.minutes))
+                // JSON) and sort unpredictably, and an aged one below 0 has
+                // left; show the good rows instead.
+                .filter(a => a.minutes !== null)
                 .sort((a, b) => a.minutes - b.minutes)
                 .slice(0, 3);
             return {
@@ -290,8 +328,9 @@ class TransitService {
             this.fetchWithFallback('alerts', () => this.fetchAlerts(), 'alerts.json')
         ]);
 
-        const bus = this.parseBusPredictions(busRaw);
-        const rail = this.parseTrainArrivals(trainRaw);
+        // Countdowns are relative to the fetch: subtract the cache's age.
+        const bus = this.parseBusPredictions(busRaw, ageMinutesOf(busRaw._ageMs));
+        const rail = this.parseTrainArrivals(trainRaw, undefined, ageMinutesOf(trainRaw._ageMs)); // undefined nowMs: measure against the reply's tmst
         const alerts = this.parseAlerts(alertsRaw);
 
         const hasAnyArrivals = bus.some(s => s.arrivals.length > 0) || rail.some(l => l.arrivals.length > 0);
