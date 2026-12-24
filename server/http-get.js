@@ -20,6 +20,15 @@ const https = require('https');
 
 const DEFAULT_IDLE_TIMEOUT_MS = 15000;
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
+const REDIRECT_STATUSES = [301, 302, 307, 308];
+
+function withoutAuthorization(headers) {
+    const kept = {};
+    for (const [name, value] of Object.entries(headers)) {
+        if (name.toLowerCase() !== 'authorization') kept[name] = value;
+    }
+    return kept;
+}
 
 /**
  * @param {string|URL} url
@@ -29,15 +38,20 @@ const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
  * @param {number} [options.idleTimeoutMs]  socket quiet for this long: fail
  * @param {number} [options.deadlineMs]     whole request cap (default 2 x idle)
  * @param {number} [options.maxBytes]       larger reply: fail
+ * @param {number} [options.maxRedirects]   301/302/307/308 hops to follow (default 0:
+ *                                          a redirect is an "HTTP 302" error). One more
+ *                                          than this rejects "<label>: too many redirects".
+ *                                          The deadline covers all hops; an Authorization
+ *                                          header is dropped when the origin changes.
  * @returns {Promise<Buffer>}
  */
 function httpGet(url, options = {}) {
     return new Promise((resolve, reject) => {
         const label = options.label || 'HTTP';
-        const headers = options.headers || {};
         const idleTimeoutMs = options.idleTimeoutMs || DEFAULT_IDLE_TIMEOUT_MS;
         const deadlineMs = options.deadlineMs || 2 * idleTimeoutMs;
         const maxBytes = options.maxBytes || DEFAULT_MAX_BYTES;
+        const maxRedirects = options.maxRedirects || 0;
 
         let req = null;
         let deadlineTimer = null;
@@ -57,64 +71,103 @@ function httpGet(url, options = {}) {
             reject(new Error(message));
         };
 
-        let parsed;
-        try {
-            parsed = new URL(url);
-        } catch (error) {
-            fail(`${label} request failed: invalid URL`);
-            return;
-        }
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-            fail(`${label} request failed: unsupported protocol ${parsed.protocol}`);
-            return;
-        }
-        const client = parsed.protocol === 'https:' ? https : http;
+        const parseUrl = (value, base) => {
+            try {
+                return new URL(value, base);
+            } catch (error) {
+                return null;
+            }
+        };
 
-        try {
-            req = client.get(parsed, { timeout: idleTimeoutMs, headers }, (res) => {
-                if (res.statusCode !== 200) {
-                    res.resume();
-                    fail(`${label} returned HTTP ${res.statusCode}`);
-                    return;
-                }
+        // One hop. `redirects` counts the hops followed so far; the deadline
+        // timer and `settled` are shared by every hop.
+        const request = (parsed, headers, redirects) => {
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+                fail(`${label} request failed: unsupported protocol ${parsed.protocol}`);
+                return;
+            }
+            const client = parsed.protocol === 'https:' ? https : http;
 
-                const declared = Number(res.headers['content-length']);
-                if (Number.isFinite(declared) && declared > maxBytes) {
-                    res.resume();
-                    fail(`${label} reply is larger than ${maxBytes} bytes`);
-                    return;
-                }
+            let thisReq;
+            try {
+                thisReq = client.get(parsed, { timeout: idleTimeoutMs, headers }, (res) => {
+                    if (settled || req !== thisReq) return;
 
-                const chunks = [];
-                let received = 0;
-                res.on('data', (chunk) => {
-                    received += chunk.length;
-                    if (received > maxBytes) {
+                    if (maxRedirects > 0 && REDIRECT_STATUSES.includes(res.statusCode) && res.headers.location) {
+                        res.resume();
+                        if (redirects >= maxRedirects) {
+                            fail(`${label}: too many redirects`);
+                            return;
+                        }
+                        const next = parseUrl(res.headers.location, parsed);
+                        if (!next) {
+                            fail(`${label} request failed: invalid redirect`);
+                            return;
+                        }
+                        // A token must not follow the reply to another server.
+                        const nextHeaders = next.origin === parsed.origin ? headers : withoutAuthorization(headers);
+                        thisReq.destroy();
+                        request(next, nextHeaders, redirects + 1);
+                        return;
+                    }
+
+                    if (res.statusCode !== 200) {
+                        res.resume();
+                        fail(`${label} returned HTTP ${res.statusCode}`);
+                        return;
+                    }
+
+                    const declared = Number(res.headers['content-length']);
+                    if (Number.isFinite(declared) && declared > maxBytes) {
+                        res.resume();
                         fail(`${label} reply is larger than ${maxBytes} bytes`);
                         return;
                     }
-                    chunks.push(chunk);
+
+                    const chunks = [];
+                    let received = 0;
+                    res.on('data', (chunk) => {
+                        received += chunk.length;
+                        if (received > maxBytes) {
+                            fail(`${label} reply is larger than ${maxBytes} bytes`);
+                            return;
+                        }
+                        chunks.push(chunk);
+                    });
+                    res.on('end', () => succeed(Buffer.concat(chunks)));
+                    // A reply cut in the middle emits `error` ("aborted") and
+                    // `close` with complete === false, but no `end`.
+                    res.on('error', () => fail(`${label} connection closed before the reply was complete`));
+                    res.on('close', () => {
+                        if (!res.complete) {
+                            fail(`${label} connection closed before the reply was complete`);
+                        }
+                    });
                 });
-                res.on('end', () => succeed(Buffer.concat(chunks)));
-                // A reply cut in the middle emits `error` ("aborted") and
-                // `close` with complete === false, but no `end`.
-                res.on('error', () => fail(`${label} connection closed before the reply was complete`));
-                res.on('close', () => {
-                    if (!res.complete) {
-                        fail(`${label} connection closed before the reply was complete`);
-                    }
-                });
+            } catch (error) {
+                // e.g. an invalid header value; never echo it back.
+                fail(`${label} request failed: could not send request`);
+                return;
+            }
+            req = thisReq;
+
+            // Events of a hop we already left (destroyed after a redirect) are ignored.
+            thisReq.on('timeout', () => {
+                if (req === thisReq) fail(`${label} timed out after ${idleTimeoutMs}ms`);
             });
-        } catch (error) {
-            // e.g. an invalid header value; never echo it back.
-            fail(`${label} request failed: could not send request`);
+            thisReq.on('error', (error) => {
+                if (req === thisReq) fail(`${label} request failed: ${error.code || 'network error'}`);
+            });
+        };
+
+        const first = parseUrl(url);
+        if (!first) {
+            fail(`${label} request failed: invalid URL`);
             return;
         }
-
-        req.on('timeout', () => fail(`${label} timed out after ${idleTimeoutMs}ms`));
-        req.on('error', (error) => fail(`${label} request failed: ${error.code || 'network error'}`));
-
+        // Started before the first request so it covers every hop.
         deadlineTimer = setTimeout(() => fail(`${label} timed out after ${deadlineMs}ms`), deadlineMs);
+        request(first, options.headers || {}, 0);
     });
 }
 

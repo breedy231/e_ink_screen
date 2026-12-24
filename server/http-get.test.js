@@ -41,9 +41,62 @@ async function run() {
 
     const sockets = new Set();
     const timers = new Set();
+    let otherBase = '';
+    const other = http.createServer((req, res) => {
+        res.writeHead(200);
+        res.end(`other:${req.headers.authorization || 'none'}`);
+    });
     const server = http.createServer((req, res) => {
         const url = new URL(req.url, 'http://127.0.0.1');
+        const hop = url.pathname.match(/^\/hop\/(\d+)$/);
+        const slow = url.pathname.match(/^\/slow\/(\d+)$/);
+        if (hop) {
+            const n = Number(hop[1]);
+            if (n < 4) { res.writeHead(302, { Location: `/hop/${n + 1}` }); res.end(); } else { res.writeHead(200); res.end('end'); }
+            return;
+        }
+        if (slow) {
+            const timer = setTimeout(() => {
+                timers.delete(timer);
+                res.writeHead(302, { Location: `/slow/${Number(slow[1]) + 1}` });
+                res.end();
+            }, 200);
+            timers.add(timer);
+            return;
+        }
         switch (url.pathname) {
+            case '/redirect':
+                res.writeHead(302, { Location: '/body' });
+                res.end();
+                break;
+            case '/dir/start':
+                res.writeHead(301, { Location: '../body' });
+                res.end();
+                break;
+            case '/redirect-no-location':
+                res.writeHead(302);
+                res.end();
+                break;
+            case '/to-ftp':
+                res.writeHead(302, { Location: 'ftp://127.0.0.1/secret-path' });
+                res.end();
+                break;
+            case '/to-garbage':
+                res.writeHead(302, { Location: 'http://' });
+                res.end();
+                break;
+            case '/echo-auth':
+                res.writeHead(200);
+                res.end(`same:${req.headers.authorization || 'none'}`);
+                break;
+            case '/to-same':
+                res.writeHead(307, { Location: `http://127.0.0.1:${server.address().port}/echo-auth` });
+                res.end();
+                break;
+            case '/to-other':
+                res.writeHead(308, { Location: `${otherBase}/echo-auth` });
+                res.end();
+                break;
             case '/body':
                 res.writeHead(200);
                 res.end(Buffer.from([0, 1, 2, 250, 255]));
@@ -99,6 +152,8 @@ async function run() {
         socket.on('close', () => sockets.delete(socket));
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise((resolve) => other.listen(0, '127.0.0.1', resolve));
+    otherBase = `http://127.0.0.1:${other.address().port}`;
     const base = `http://127.0.0.1:${server.address().port}`;
 
     try {
@@ -162,7 +217,40 @@ async function run() {
         r = await outcome(httpGet(`${base}/body`, { label: 'T', headers: { 'X-Key': 'secret\nbad' } }));
         assert(r.error && !r.error.message.includes('secret'), `bad header value (${r.error && r.error.message})`);
         console.log();
+
+        console.log('Test 9: redirects');
+        const bytes = Buffer.from([0, 1, 2, 250, 255]);
+        r = await outcome(httpGet(`${base}/redirect`, { label: 'T', maxRedirects: 3 }));
+        assert(r.value && r.value.equals(bytes), 'one redirect is followed');
+        r = await outcome(httpGet(`${base}/dir/start`, { label: 'T', maxRedirects: 3 }));
+        assert(r.value && r.value.equals(bytes), 'a relative Location is resolved against the current URL');
+        r = await outcome(httpGet(`${base}/hop/1`, { label: 'T', maxRedirects: 3 }));
+        assert(r.value && r.value.toString() === 'end', 'exactly maxRedirects hops is allowed');
+        r = await outcome(httpGet(`${base}/hop/0`, { label: 'T', maxRedirects: 3 }));
+        assert(r.error && r.error.message === 'T: too many redirects', `4 hops with maxRedirects 3 rejects (${r.error && r.error.message})`);
+        r = await outcome(httpGet(`${base}/redirect`, { label: 'T' }));
+        assert(r.error && r.error.message === 'T returned HTTP 302', `default maxRedirects 0 rejects "HTTP 302" (${r.error && r.error.message})`);
+        r = await outcome(httpGet(`${base}/redirect-no-location`, { label: 'T', maxRedirects: 3 }));
+        assert(r.error && r.error.message === 'T returned HTTP 302', `302 without Location rejects "HTTP 302" (${r.error && r.error.message})`);
+        r = await outcome(httpGet(`${base}/to-ftp`, { label: 'T', maxRedirects: 3 }));
+        assert(r.error && r.error.message === 'T request failed: unsupported protocol ftp:', `redirect to another protocol rejects (${r.error && r.error.message})`);
+        r = await outcome(httpGet(`${base}/to-garbage`, { label: 'T', maxRedirects: 3 }));
+        assert(r.error && r.error.message === 'T request failed: invalid redirect', `unparseable Location rejects (${r.error && r.error.message})`);
+        r = await outcome(httpGet(`${base}/slow/0`, { label: 'T', maxRedirects: 10, idleTimeoutMs: 1000, deadlineMs: 500 }));
+        assert(r.error && r.error.message.includes('500ms') && r.ms < 1500, `one deadline covers all hops (${r.error && r.error.message}, ${r.ms}ms)`);
+        console.log();
+
+        console.log('Test 10: Authorization is dropped when the origin changes');
+        const auth = { Authorization: 'Bearer abc', 'User-Agent': 'x' };
+        r = await outcome(httpGet(`${base}/to-other`, { label: 'T', maxRedirects: 3, headers: auth }));
+        assert(r.value && r.value.toString() === 'other:none', `other port: no Authorization (${r.value && r.value.toString()})`);
+        r = await outcome(httpGet(`${base}/to-same`, { label: 'T', maxRedirects: 3, headers: auth }));
+        assert(r.value && r.value.toString() === 'same:Bearer abc', `same origin: kept (${r.value && r.value.toString()})`);
+        r = await outcome(httpGet(`${base}/to-other`, { label: 'T', maxRedirects: 3, headers: { authorization: 'Bearer abc' } }));
+        assert(r.value && r.value.toString() === 'other:none', `lower-case header name is dropped too (${r.value && r.value.toString()})`);
+        console.log();
     } finally {
+        await new Promise((resolve) => other.close(resolve));
         for (const timer of timers) clearInterval(timer);
         for (const socket of sockets) socket.destroy();
         await new Promise((resolve) => server.close(resolve));

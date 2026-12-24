@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 
-const http = require('http');
-const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const { httpGet } = require('./http-get');
 
 /**
  * Horoscope Service Module — the Chicago Sun-Times' daily Georgia Nicols
@@ -147,46 +146,19 @@ class HoroscopeService {
         }).format(now);
     }
 
-    fetchFeed(url = this.feedUrl, redirects = 0) {
-        if (!url) return Promise.resolve(null);
-        return new Promise((resolve, reject) => {
-            const client = url.startsWith('https:') ? https : http;
-            const req = client.get(url, {
-                timeout: this.requestTimeout,
-                headers: {
-                    'User-Agent': 'kindle-dashboard/1.0 (personal e-ink display; RSS reader)',
-                    Accept: 'application/rss+xml, application/xml;q=0.9, */*;q=0.1'
-                }
-            }, (res) => {
-                if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location) {
-                    res.resume();
-                    if (redirects >= MAX_REDIRECTS) {
-                        reject(new Error('Horoscope feed: too many redirects'));
-                        return;
-                    }
-                    resolve(this.fetchFeed(new URL(res.headers.location, url).toString(), redirects + 1));
-                    return;
-                }
-                if (res.statusCode !== 200) {
-                    res.resume();
-                    reject(new Error(`Horoscope feed returned HTTP ${res.statusCode}`));
-                    return;
-                }
-                let size = 0;
-                const chunks = [];
-                res.on('data', (chunk) => {
-                    size += chunk.length;
-                    if (size > MAX_FEED_BYTES) {
-                        req.destroy(new Error('Horoscope feed exceeded size cap'));
-                        return;
-                    }
-                    chunks.push(chunk);
-                });
-                res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-            });
-            req.on('timeout', () => req.destroy(new Error('Horoscope feed request timed out')));
-            req.on('error', (error) => reject(new Error(`Horoscope feed request failed: ${error.message}`)));
+    async fetchFeed(url = this.feedUrl) {
+        if (!url) return null;
+        const body = await httpGet(url, {
+            label: 'Horoscope feed',
+            idleTimeoutMs: this.requestTimeout,
+            maxRedirects: MAX_REDIRECTS,
+            maxBytes: MAX_FEED_BYTES,
+            headers: {
+                'User-Agent': 'kindle-dashboard/1.0 (personal e-ink display; RSS reader)',
+                Accept: 'application/rss+xml, application/xml;q=0.9, */*;q=0.1'
+            }
         });
+        return body.toString('utf8');
     }
 
     // ---- parsing (pure) ----

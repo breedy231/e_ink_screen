@@ -143,6 +143,28 @@ async function runTests() {
     const withCache = await down.getHoroscopeData(SEP27_NOON_CT);
     assert(withCache.source === 'expired-cache' && withCache.stale === true, 'unreachable feed with old cache -> expired-cache, stale');
 
+    // A feed cut in the middle must not hang: old cache -> expired-cache, fast.
+    const cutServer = http.createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/rss+xml', 'Content-Length': '100000' });
+        res.write(FIXTURE.slice(0, 200));
+        setTimeout(() => res.socket.destroy(), 30);
+    });
+    await new Promise((resolve) => cutServer.listen(0, '127.0.0.1', resolve));
+    try {
+        const cutSvc = new HoroscopeService({
+            feedUrl: `http://127.0.0.1:${cutServer.address().port}/feed.xml`,
+            cacheDir: tmpCache(), retryMs: 0, requestTimeout: 5000
+        });
+        cutSvc.saveCachedData(service.parseFeed(FIXTURE, '2026-09-26'));
+        const cutStarted = Date.now();
+        const cut = await cutSvc.getHoroscopeData(SEP27_NOON_CT);
+        assert(cut.source === 'expired-cache' && cut.stale === true, 'feed cut in the middle with an old cache -> expired-cache');
+        assert(Date.now() - cutStarted < 2000, 'and it settles fast, not after the timeout');
+    } finally {
+        cutServer.closeAllConnections();
+        await new Promise(r => cutServer.close(r));
+    }
+
     const empty = await serveFeed('<rss><channel></channel></rss>');
     const emptySvc = new HoroscopeService({ feedUrl: empty.url, cacheDir: tmpCache(), retryMs: 0 });
     assert((await emptySvc.getHoroscopeData(SEP27_NOON_CT)).source === 'fixture', 'feed without a horoscope item -> fixture');
