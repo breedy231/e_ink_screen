@@ -85,17 +85,34 @@ class FeedCache {
  * @param {() => Promise<any>} args.fetch   raw body; null = not configured; rejects on failure
  * @param {(raw: any) => any} args.parse    raw -> value; throws on an unusable payload
  * @param {(raw: any) => void} [args.checkCached]  throws if a cached body is unusable
+ * @param {(result: object) => void} [args.report]  feed-health reporter (see feed-health.js)
  * @returns {Promise<{value: any, source: 'cache'|'api'|'expired-cache'|null, ageMs: number|null, error: string|null}>}
  *
  * `source: null` (value null) means the caller should use its fixture.
  * `error` is the message of the last failed fetch or parse of a fetched body
  * in this call, else null.
  *
+ * `report` gets one result per real run: `cached` for a fresh cache hit,
+ * else (for the call that does the fetch) `ok`, `failed` (fetch threw, or the
+ * body did not parse) or `unconfigured` (fetch returned null). Calls that
+ * share that fetch report nothing more.
+ *
  * Concurrent calls on one cache object that miss the fresh cache share one
  * fetch. Each still runs its own `parse` (it may depend on the clock), so
  * callers get separate value objects.
  */
-async function loadFeed({ cache, fetch, parse, checkCached }) {
+async function loadFeed({ cache, fetch, parse, checkCached, report }) {
+    // One report per real run; never lets the bookkeeping break a data request.
+    const say = (result) => {
+        if (typeof report !== 'function') return;
+        try {
+            report(result);
+        } catch (reportError) {
+            // `reportError &&`: a reporter can throw null or undefined.
+            console.warn(`${cache.label} health report failed: ${reportError && reportError.message}`);
+        }
+    };
+
     const fromCache = () => {
         const raw = cache.read();
         if (raw === null) return null;
@@ -111,7 +128,10 @@ async function loadFeed({ cache, fetch, parse, checkCached }) {
     const age = cache.ageMs();
     if (age !== null && age < cache.ttlMs) {
         const value = fromCache();
-        if (value) return { value, source: 'cache', ageMs: age, error: null };
+        if (value) {
+            say({ outcome: 'cached', ageMs: age });
+            return { value, source: 'cache', ageMs: age, error: null };
+        }
     }
 
     let shared = cache.inflight;
@@ -123,17 +143,23 @@ async function loadFeed({ cache, fetch, parse, checkCached }) {
                 body = await fetch();
             } catch (fetchError) {
                 console.warn(`${cache.label} fetch failed: ${fetchError.message}`);
+                say({ outcome: 'failed', error: fetchError });
                 return { body: null, error: fetchError.message };
             }
-            if (!body) return { body: null, error: null };
+            if (!body) {
+                say({ outcome: 'unconfigured' });
+                return { body: null, error: null };
+            }
             // Parse first: a payload that fails to parse must never reach the cache.
             try {
                 parse(body);
             } catch (parseError) {
                 console.warn(`${cache.label} payload unusable: ${parseError.message}`);
+                say({ outcome: 'failed', error: parseError });
                 return { body: null, error: parseError.message };
             }
             cache.write(body);
+            say({ outcome: 'ok' });
             return { body, error: null };
         })().finally(() => {
             cache.inflight = null;

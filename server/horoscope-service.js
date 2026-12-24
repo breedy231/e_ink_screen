@@ -5,6 +5,7 @@ const path = require('path');
 const config = require('./config');
 const { httpGet } = require('./http-get');
 const { feedCacheFor } = require('./feed-cache');
+const { reporterFor } = require('./feed-health');
 
 /**
  * Horoscope Service Module — the Chicago Sun-Times' daily Georgia Nicols
@@ -99,6 +100,7 @@ class HoroscopeService {
         this.retryMs = options.retryMs ?? config.HOROSCOPE_RETRY_MS;
         this.requestTimeout = options.requestTimeout || 15000;
         this.useFixtures = options.useFixtures || false;
+        this.health = options.health || null; // FeedHealth (feed-health.js); none = report nothing
 
         // Last live attempt that did NOT yield today's column. Throttles
         // re-fetching a ~1 MB feed on every BYOS poll while the item is late.
@@ -316,14 +318,25 @@ class HoroscopeService {
         }
 
         const cached = this.loadCachedData();
-        if (cached && cached.date === today) return wrap(cached, 'cache');
+        const report = reporterFor(this.health, 'horoscope');
+        if (cached && cached.date === today) {
+            if (report) report({ outcome: 'cached', ageMs: this.feedCache().ageMs() });
+            return wrap(cached, 'cache');
+        }
 
         if (now.getTime() - this._lastMissAt >= this.retryMs) {
             try {
                 const xml = await this.fetchFeed();
                 const parsed = xml ? this.parseFeed(xml, today) : null;
+                // No address: nothing was tried. An empty reply is a failure. A feed with
+                // no column at all (null parse) is "not out yet": neither ok nor failed,
+                // so nothing is reported.
+                if (report && !xml) {
+                    report(this.feedUrl ? { outcome: 'failed', error: 'empty feed body' } : { outcome: 'unconfigured' });
+                }
                 if (parsed && (!cached || parsed.date >= cached.date)) {
                     this.saveCachedData(parsed);
+                    if (report) report({ outcome: 'ok' }); // a parsed column means the feed works
                     if (parsed.date !== today) this._lastMissAt = now.getTime();
                     return wrap(parsed, 'api');
                 }
@@ -331,6 +344,7 @@ class HoroscopeService {
             } catch (error) {
                 this._lastMissAt = now.getTime();
                 console.warn(`Horoscope feed failed: ${error.message}`);
+                if (report) report({ outcome: 'failed', error });
             }
         }
 

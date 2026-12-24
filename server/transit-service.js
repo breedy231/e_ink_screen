@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./config');
 const { feedCacheFor, loadFeed } = require('./feed-cache');
+const { reporterFor } = require('./feed-health');
 const STOPS = require('./transit-stops');
 
 /**
@@ -77,6 +78,7 @@ class TransitService {
         this.fixturesDir = options.fixturesDir || path.join(__dirname, 'fixtures', 'transit');
         this.cacheTimeout = options.cacheTimeout || config.TRANSIT_CACHE_TTL_MS;
         this.requestTimeout = options.requestTimeout || 15000;
+        this.health = options.health || null; // FeedHealth (feed-health.js); none = report nothing
         this.useFixtures = options.useFixtures || false; // force fixtures even if keys are set (tests/preview)
         this.feeds = {}; // one FeedCache per source, see feedCache()
 
@@ -131,6 +133,7 @@ class TransitService {
                 // A cache file that is JSON but not this source's reply (an old {})
                 // would show no buses/trains for a whole TTL: refuse it.
                 checkCached: (raw) => this.checkBody(sourceName, raw),
+                report: reporterFor(this.health, `transit-${sourceName}`),
                 parse: (raw) => {
                     if (!isPlainObject(raw)) throw new Error('not an object');
                     return structuredClone(raw); // callers sharing one fetch must not share nested arrays

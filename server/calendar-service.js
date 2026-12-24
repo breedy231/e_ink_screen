@@ -4,6 +4,7 @@ const ical = require('node-ical');
 const path = require('path');
 const config = require('./config');
 const { feedCacheFor, loadFeed } = require('./feed-cache');
+const { reporterFor } = require('./feed-health');
 
 /**
  * Calendar Service Module using iCal
@@ -53,6 +54,7 @@ class CalendarService {
         this.cacheDir = options.cacheDir || path.join(__dirname, '..', 'cache');
         this.cacheTimeout = options.cacheTimeout || 15 * 60 * 1000; // 15 minutes
         this.mockData = options.mockData || false;
+        this.health = options.health || null; // FeedHealth (feed-health.js); none = report nothing
         // Whole-request cap (connect, headers and body) for the calendar fetch.
         this.feed = null; // FeedCache, see feedCache()
         this.requestTimeout = options.requestTimeout || 20 * 1000;
@@ -351,15 +353,20 @@ class CalendarService {
 
         if (!this.calendarUrl) {
             console.warn('CalendarService: no calendar URL configured (set CALENDAR_URL); showing empty calendar');
+            const report = reporterFor(this.health, 'calendar');
+            if (report) report({ outcome: 'unconfigured' });
             return this.getEmptyCalendarData();
         }
 
         // Fresh cache -> live fetch -> expired cache (feed-cache.js); each caller
         // gets its own copy, so setting _source on one cannot touch another.
+        // (A live reply cannot be a "bad body": fetchCalendarData builds `events`
+        // itself, so the only failure it reports is a failed or timed-out request.)
         const { value, source } = await loadFeed({
             cache: this.feedCache(),
             fetch: () => this.fetchCalendarData(),
             parse: (raw) => structuredClone(raw),
+            report: reporterFor(this.health, 'calendar'),
             checkCached: (raw) => {
                 if (!raw || typeof raw !== 'object' || !Array.isArray(raw.events)) {
                     throw new Error('no events list');

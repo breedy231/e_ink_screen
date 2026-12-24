@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./config');
 const { feedCacheFor, loadFeed } = require('./feed-cache');
+const { reporterFor } = require('./feed-health');
 const { localDateIso } = require('./local-date');
 
 /**
@@ -31,6 +32,7 @@ class TodoistService {
         this.cacheTimeout = options.cacheTimeout || config.TODOIST_CACHE_TTL_MS;
         this.requestTimeout = options.requestTimeout || 15000;
         this.useFixtures = options.useFixtures || false;
+        this.health = options.health || null; // FeedHealth (feed-health.js); none = report nothing
 
         // The cache folder is created on first write (FeedCache.write), not here,
         // so constructing a service touches nothing on disk.
@@ -197,6 +199,7 @@ class TodoistService {
                 cache: this.feedCache(),
                 fetch: () => this.fetchTasksAndProjects(),
                 parse: (raw) => this.parseTasks(raw),
+                report: reporterFor(this.health, 'todoist')
             });
             if (value) return { ...value, source, _timestamp: Date.now() };
         }

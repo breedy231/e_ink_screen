@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./config');
 const { feedCacheFor, loadFeed } = require('./feed-cache');
+const { reporterFor } = require('./feed-health');
 
 /**
  * RSS Service Module — headlines from the rss-digest pipeline's
@@ -25,6 +26,7 @@ class RssService {
         this.cacheTimeout = options.cacheTimeout || config.RSS_CACHE_TTL_MS;
         this.requestTimeout = options.requestTimeout || 10000;
         this.useFixtures = options.useFixtures || false;
+        this.health = options.health || null; // FeedHealth (feed-health.js); none = report nothing
 
         // The cache folder is created on first write (FeedCache.write), not here,
         // so constructing a service touches nothing on disk.
@@ -105,6 +107,7 @@ class RssService {
                 cache: this.feedCache(),
                 fetch: () => this.fetchDigest(),
                 parse: (raw) => this.parseDigest(raw),
+                report: reporterFor(this.health, 'rss'),
                 checkCached: (raw) => {
                     // A cache file without a themes array (an old `{}`) is not a digest.
                     if (raw === null || typeof raw !== 'object' || !Array.isArray(raw.themes)) {

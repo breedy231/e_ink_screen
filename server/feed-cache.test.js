@@ -257,6 +257,71 @@ async function runTests() {
         releaseParse();
         await Promise.all(pair);
         assert(parseCalls >= 2, 'each caller runs its own parse');
+
+        console.log('\nloadFeed: health reports');
+        const collect = () => { const r = []; const fn = (x) => r.push(x); fn.got = r; return fn; };
+
+        t = makeCache();
+        let rep = collect();
+        await loadFeed({ cache: t.cache, fetch: okFetch(GOOD), parse, report: rep });
+        assert(rep.got.length === 1 && rep.got[0].outcome === 'ok', 'a good live fetch reports ok once');
+
+        rep = collect();
+        const fresh = await loadFeed({ cache: t.cache, fetch: okFetch(GOOD), parse, report: rep });
+        assert(fresh.source === 'cache' && rep.got.length === 1 && rep.got[0].outcome === 'cached'
+            && typeof rep.got[0].ageMs === 'number', 'a fresh cache reports cached with its age');
+
+        t = makeCache();
+        seed(t, GOOD, OLD);
+        rep = collect();
+        await loadFeed({ cache: t.cache, fetch: failingFetch('secret https://h/TOKEN'), parse, report: rep });
+        assert(rep.got.length === 1 && rep.got[0].outcome === 'failed' && rep.got[0].error.message.includes('secret'),
+            'a rejected fetch reports failed with the error');
+
+        rep = collect();
+        await loadFeed({ cache: t.cache, fetch: okFetch({ bad: true }), parse, report: rep });
+        assert(rep.got.length === 1 && rep.got[0].outcome === 'failed', 'a body that does not parse reports failed');
+
+        rep = collect();
+        await loadFeed({ cache: t.cache, fetch: okFetch(null), parse, report: rep });
+        assert(rep.got.length === 1 && rep.got[0].outcome === 'unconfigured', 'a null body reports unconfigured');
+
+        t = makeCache();
+        rep = collect();
+        let releaseShared;
+        const gateShared = new Promise(res => { releaseShared = res; });
+        const sharedFetch = async () => { await gateShared; return GOOD; };
+        const three2 = [1, 2, 3].map(() => loadFeed({ cache: t.cache, fetch: sharedFetch, parse, report: rep }));
+        releaseShared();
+        await Promise.all(three2);
+        assert(rep.got.length === 1, 'callers sharing one fetch give one report');
+
+        t = makeCache();
+        rep = collect();
+        let rejectShared;
+        const gateFail = new Promise((_, rej) => { rejectShared = rej; });
+        const failShared = async () => { await gateFail; };
+        const three3 = [1, 2, 3].map(() => loadFeed({ cache: t.cache, fetch: failShared, parse, report: rep }));
+        rejectShared(new Error('shared down'));
+        await Promise.all(three3);
+        assert(rep.got.length === 1 && rep.got[0].outcome === 'failed', 'callers sharing one failing fetch give one failed report');
+
+        t = makeCache();
+        for (const thrown of [new Error('report broke'), null, undefined]) {
+            const throws = () => { throw thrown; };
+            const ok = await loadFeed({ cache: t.cache, fetch: okFetch(GOOD), parse, report: throws });
+            assert(ok.value.parsed === 1, `a reporter throwing ${thrown === null ? 'null' : thrown === undefined ? 'undefined' : 'an error'} does not break the load`);
+            t = makeCache();
+        }
+
+        t = makeCache();
+        const boom = () => { throw new Error('report broke'); };
+        const survived = await loadFeed({ cache: t.cache, fetch: okFetch(GOOD), parse, report: boom });
+        assert(survived.source === 'api' && survived.value.parsed === 1, 'a throwing report does not break the load');
+
+        t = makeCache();
+        const plain = await loadFeed({ cache: t.cache, fetch: okFetch(GOOD), parse });
+        assert(plain.source === 'api', 'no report function works as before');
     } finally {
         console.warn = origWarn;
     }

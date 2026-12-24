@@ -4,6 +4,7 @@ const { httpGetJson } = require('./http-get');
 const path = require('path');
 const config = require('./config');
 const { feedCacheFor, loadFeed } = require('./feed-cache');
+const { reporterFor } = require('./feed-health');
 const { localDateIso } = require('./local-date');
 
 /**
@@ -49,6 +50,7 @@ class WeatherService {
         this.feed = null; // FeedCache, see feedCache()
         this.requestTimeout = options.requestTimeout || 15000; // 15 seconds
         this.mockData = options.mockData || false;
+        this.health = options.health || null; // FeedHealth (feed-health.js); none = report nothing
 
         // The cache folder is created on first write (FeedCache.write), not here,
         // so constructing a service touches nothing on disk.
@@ -223,7 +225,8 @@ class WeatherService {
             cache: this.feedCache(),
             fetch: () => this.fetchWeatherData(),
             parse: (raw) => structuredClone(raw),
-            checkCached: (raw) => this.checkWeatherBody(raw)
+            checkCached: (raw) => this.checkWeatherBody(raw),
+            report: reporterFor(this.health, 'weather')
         });
         if (value) {
             value._source = { cache: 'cache', api: 'api', 'expired-cache': 'cache_expired' }[source];
