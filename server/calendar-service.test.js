@@ -819,6 +819,257 @@ async function main() {
         }
     }
 
+    // ---- Spec 62: deadline, bad events, no leaked address, webcal ----
+    {
+        const http = require('http');
+        const ical = require('node-ical');
+
+        // Collect console.warn lines while fn runs.
+        async function collectWarnings(fn) {
+            const lines = [];
+            const warn = console.warn;
+            console.warn = (...args) => { lines.push(args.join(' ')); };
+            try {
+                await fn();
+            } finally {
+                console.warn = warn;
+            }
+            return lines;
+        }
+
+        // A loopback server; handler(req, res) decides what to do. Returns { url, close }.
+        async function listen(handler) {
+            const sockets = new Set();
+            const server = http.createServer(handler);
+            server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
+            await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+            return {
+                url: `http://127.0.0.1:${server.address().port}/cal.ics`,
+                close: () => new Promise((resolve) => {
+                    for (const s of sockets) s.destroy();
+                    server.close(resolve);
+                })
+            };
+        }
+
+        // A regression must fail in seconds, not wait for the HTTP client's own long defaults.
+        const withDeadline = (promise) => Promise.race([
+            promise,
+            new Promise((_, reject) => setTimeout(() => reject(new Error('getCalendarData did not settle in 5 s')), 5000).unref())
+        ]);
+
+        const oldCache = { events: [{ summary: 'Old', start: '2026-12-25T15:00:00.000Z', end: '2026-12-25T16:00:00.000Z', allDay: false }], _source: 'api', _timestamp: 1 };
+        // An expired cache: written, then made older than cacheTimeout.
+        function serviceWithOldCache(options) {
+            const service = makeService({ cacheTimeout: 1000, ...options });
+            service.saveCachedData(oldCache);
+            const past = new Date(Date.now() - 60 * 60 * 1000);
+            fs.utimesSync(service.getCacheFilePath(), past, past);
+            return service;
+        }
+
+        console.log('\nSpec 62 case 1: a server that never answers ends at requestTimeout');
+        {
+            const srv = await listen(() => { /* accept, never reply */ });
+            try {
+                const service = serviceWithOldCache({ calendarUrl: srv.url, requestTimeout: 200 });
+                const t0 = Date.now();
+                let data;
+                const warnings = await collectWarnings(async () => { data = await withDeadline(service.getCalendarData()); });
+                const took = Date.now() - t0;
+                assertEquals(data._source, 'expired-cache', 'falls back to the expired cache');
+                check(took < 2000, 'and does so quickly', `${took} ms`);
+                check(warnings.some((w) => w.includes('calendar request timed out')), 'the log says it timed out', warnings.join(' | '));
+            } finally {
+                await srv.close();
+            }
+        }
+
+        console.log('\nSpec 62 case 2: a reply that starts and then trickles ends at requestTimeout');
+        {
+            let timer;
+            const srv = await listen((req, res) => {
+                res.writeHead(200, { 'Content-Type': 'text/calendar' });
+                res.write('BEGIN:VCALENDAR\r\n');
+                timer = setInterval(() => res.write('X-PAD:1\r\n'), 50);
+                res.on('close', () => clearInterval(timer));
+            });
+            try {
+                const service = serviceWithOldCache({ calendarUrl: srv.url, requestTimeout: 200 });
+                const t0 = Date.now();
+                let data;
+                await quietly(async () => { data = await withDeadline(service.getCalendarData()); });
+                const took = Date.now() - t0;
+                assertEquals(data._source, 'expired-cache', 'falls back to the expired cache');
+                check(took < 2000, 'and does so quickly', `${took} ms`);
+            } finally {
+                clearInterval(timer);
+                await srv.close();
+            }
+        }
+
+        console.log('\nSpec 62 case 3: a small good .ics is read');
+        {
+            const ics = [
+                'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//test//EN',
+                'BEGIN:VEVENT', 'UID:good@test', 'DTSTAMP:20261201T000000Z',
+                'DTSTART:20261225T150000Z', 'DTEND:20261225T160000Z', 'SUMMARY:Good event',
+                'END:VEVENT', 'END:VCALENDAR', ''
+            ].join('\r\n');
+            const srv = await listen((req, res) => {
+                res.writeHead(200, { 'Content-Type': 'text/calendar' });
+                res.end(ics);
+            });
+            try {
+                const service = makeService({ calendarUrl: srv.url, requestTimeout: 5000 });
+                const data = await service.getCalendarData();
+                assertEquals(data._source, 'api', 'source is api');
+                assertEquals(data.events.map((e) => e.summary).join('|'), 'Good event', 'the event is present');
+            } finally {
+                await srv.close();
+            }
+        }
+
+        console.log('\nSpec 62 cases 4-6: events with no usable start');
+        {
+            const GOOD = ['BEGIN:VEVENT', 'UID:good@test', 'DTSTAMP:20261201T000000Z', 'DTSTART:20261225T150000Z', 'DTEND:20261225T160000Z', 'SUMMARY:Good event', 'END:VEVENT'];
+            const withBad = (...badLines) => [
+                'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//test//EN',
+                ...GOOD,
+                'BEGIN:VEVENT', 'UID:bad@test', 'DTSTAMP:20261201T000000Z', ...badLines, 'SUMMARY:Secret title', 'END:VEVENT',
+                'END:VCALENDAR', ''
+            ].join('\r\n');
+            const runWith = async (text, service) => {
+                const realFromURL = ical.async.fromURL;
+                ical.async.fromURL = async () => ical.sync.parseICS(text);
+                try {
+                    let data;
+                    const warnings = await collectWarnings(async () => { data = await service.getCalendarData(); });
+                    return { data, warnings };
+                } finally {
+                    ical.async.fromURL = realFromURL;
+                }
+            };
+
+            const variants = [
+                ['no DTSTART', []],
+                ['DTSTART:garbage', ['DTSTART:garbage']],
+                ['empty DTSTART', ['DTSTART:']]
+            ];
+            for (const [label, lines] of variants) {
+                const { data, warnings } = await runWith(withBad(...lines), makeService());
+                assertEquals(data._source, 'api', `${label}: the fetch still counts as good`);
+                assertEquals(data.events.map((e) => e.summary).join('|'), 'Good event', `${label}: only the good event is kept`);
+                const skipLines = warnings.filter((w) => w.includes('skipped'));
+                assertEquals(warnings.length, 1, `${label}: exactly one warning`);
+                assertEquals(skipLines[0], 'Calendar: skipped 1 event(s) with no usable start', `${label}: the warning text`);
+                check(!warnings.join('\n').includes('Secret title'), `${label}: the warning has no title`);
+            }
+
+            // Two bad ones count as 2, still one line.
+            {
+                const text = withBad('DTSTART:garbage').replace('END:VCALENDAR', ['BEGIN:VEVENT', 'UID:bad2@test', 'DTSTAMP:20261201T000000Z', 'SUMMARY:Another', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n'));
+                const { warnings } = await runWith(text, makeService());
+                assertEquals(warnings.join('|'), 'Calendar: skipped 2 event(s) with no usable start', 'two bad events: one line, count 2');
+            }
+
+            // Only bad events: a good fetch of nothing, cached.
+            {
+                const text = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//test//EN', 'BEGIN:VEVENT', 'UID:bad@test', 'DTSTAMP:20261201T000000Z', 'DTSTART:garbage', 'SUMMARY:x', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+                const service = makeService();
+                const { data } = await runWith(text, service);
+                assertEquals(data._source, 'api', 'only bad events: api');
+                assertEquals(data.events.length, 0, 'only bad events: no events');
+                const cached = service.loadCachedData();
+                check(cached !== null && Array.isArray(cached.events) && cached.events.length === 0, 'only bad events: the empty result is cached');
+            }
+
+            // A bad DTEND with a good start is kept, as today.
+            {
+                const text = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//test//EN', 'BEGIN:VEVENT', 'UID:e@test', 'DTSTAMP:20261201T000000Z', 'DTSTART:20261225T150000Z', 'DTEND:garbage', 'SUMMARY:Bad end', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+                const { data, warnings } = await runWith(text, makeService());
+                assertEquals(data._source, 'api', 'bad DTEND: api');
+                assertEquals(data.events.map((e) => e.summary).join('|'), 'Bad end', 'bad DTEND: the event is kept');
+                assertEquals(warnings.length, 0, 'bad DTEND: no warning');
+            }
+
+            // An unexpected throw for one event skips that event only.
+            {
+                const service = makeService();
+                const boom = { type: 'VEVENT', start: new Date('2026-12-25T15:00:00Z'), end: new Date('2026-12-25T16:00:00Z'), datetype: 'date-time' };
+                Object.defineProperty(boom, 'summary', { get() { throw new Error('boom'); } });
+                const good = { type: 'VEVENT', summary: 'Fine', start: new Date('2026-12-25T17:00:00Z'), end: new Date('2026-12-25T18:00:00Z'), datetype: 'date-time' };
+                let out;
+                const warnings = await collectWarnings(async () => { out = service.mapEvents([boom, good]); });
+                assertEquals(out.map((e) => e.summary).join('|'), 'Fine', 'a throwing event is skipped, the rest kept');
+                assertEquals(warnings.length, 1, 'one warning line');
+                check(!warnings.join('\n').includes('boom'), 'and it carries no error text');
+            }
+        }
+
+        console.log('\nSpec 62 case 7: a failed fetch never logs the address');
+        {
+            for (const [label, url] of [
+                ['malformed URL', 'not a url SECRETTOKEN'],
+                ['dead port with a path', 'http://127.0.0.1:1/SECRETTOKEN']
+            ]) {
+                const service = makeService({ calendarUrl: url, requestTimeout: 2000 });
+                let data;
+                const warnings = await collectWarnings(async () => { data = await service.getCalendarData(); });
+                check(warnings.length >= 1, `${label}: the failure is logged`);
+                check(!warnings.join('\n').includes('SECRETTOKEN'), `${label}: no log line has the token`, warnings.join(' | '));
+                assertEquals(data._source, 'mock', `${label}: still falls back (no cache)`);
+            }
+        }
+
+        console.log('\nSpec 62 case 8: webcal:// is requested as https://');
+        {
+            const realFromURL = ical.async.fromURL;
+            const seen = [];
+            ical.async.fromURL = async (url) => { seen.push(url); return {}; };
+            try {
+                await makeService({ calendarUrl: 'webcal://127.0.0.1/x' }).fetchCalendarData();
+                await makeService({ calendarUrl: 'WebCal://127.0.0.1/y' }).fetchCalendarData();
+                await makeService({ calendarUrl: 'https://127.0.0.1/z' }).fetchCalendarData();
+            } finally {
+                ical.async.fromURL = realFromURL;
+            }
+            assertEquals(seen.join(' '), 'https://127.0.0.1/x https://127.0.0.1/y https://127.0.0.1/z', 'webcal (any case) becomes https; https is untouched');
+        }
+
+        console.log('\nSpec 62: fromURL gets an abort signal; requestTimeout defaults to 20 s');
+        {
+            const realFromURL = ical.async.fromURL;
+            let options;
+            ical.async.fromURL = async (url, opts) => { options = opts; return {}; };
+            try {
+                const service = makeService();
+                assertEquals(service.requestTimeout, 20000, 'default requestTimeout is 20000');
+                await service.fetchCalendarData();
+            } finally {
+                ical.async.fromURL = realFromURL;
+            }
+            check(options && options.signal instanceof AbortSignal, 'options.signal is an AbortSignal');
+        }
+
+        console.log('\nSpec 62: safeFetchError');
+        {
+            const safe = CalendarService.safeFetchError;
+            const named = (name, message) => Object.assign(new Error(message), { name });
+            assertEquals(safe(named('TimeoutError', 'The operation was aborted due to timeout')), 'calendar request timed out', 'TimeoutError');
+            assertEquals(safe(named('AbortError', 'This operation was aborted')), 'calendar request timed out', 'AbortError');
+            assertEquals(safe(Object.assign(new TypeError('fetch failed'), { cause: named('TimeoutError', 'x') })), 'calendar request timed out', 'a timeout wrapped as a cause');
+            assertEquals(safe(new Error('404 Not Found')), 'calendar server answered 404', 'status in the message');
+            assertEquals(safe(new Error('Failed to parse URL from https://x/SECRETTOKEN')), 'calendar request failed', 'no code: just failed');
+            assertEquals(safe(Object.assign(new Error('fetch failed https://x/SECRETTOKEN'), { cause: { code: 'ECONNREFUSED' } })), 'calendar request failed ECONNREFUSED', 'plain cause code');
+            assertEquals(safe(Object.assign(new Error('fetch failed'), { cause: { code: 'bad code SECRETTOKEN' } })), 'calendar request failed', 'a cause code that is not A-Z_ is ignored');
+            assertEquals(safe(Object.assign(new Error('fetch failed'), { cause: { code: 'ERR_X9' } })), 'calendar request failed', 'digits are not a plain A-Z_ word');
+            assertEquals(safe(null), 'calendar request failed', 'null is safe');
+            assertEquals(safe('4040 weird'), 'calendar request failed', 'a non-Error is safe');
+            assertEquals(safe(new Error('4040 weird')), 'calendar request failed', 'four digits is not a status');
+        }
+    }
+
 }
 
 main().then(() => {
