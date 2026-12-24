@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 
-const http = require('http');
-const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const { createCanvas } = require('canvas');
 const config = require('./config');
+const { httpGet, httpGetJson } = require('./http-get');
 
 /**
  * TRMNL Service Module
@@ -97,41 +96,17 @@ class TrmnlService {
      * uses. Response fields of interest: image_url (absolute or relative),
      * refresh_rate.
      */
-    fetchDisplayJson(timeoutMs = this.requestTimeout) {
-        return new Promise((resolve, reject) => {
-            const displayUrl = new URL('/api/display', this.baseUrl);
-            const client = displayUrl.protocol === 'https:' ? https : http;
-
-            const req = client.get(displayUrl, {
-                timeout: timeoutMs,
-                headers: {
-                    ID: this.deviceMac,
-                    'Access-Token': this.apiKey
-                }
-            }, (res) => {
-                if (res.statusCode !== 200) {
-                    res.resume();
-                    reject(new Error(`TRMNL display API returned HTTP ${res.statusCode}`));
-                    return;
-                }
-
-                let data = '';
-                res.on('data', (chunk) => { data += chunk; });
-                res.on('end', () => {
-                    try {
-                        resolve(JSON.parse(data));
-                    } catch (error) {
-                        reject(new Error(`Failed to parse TRMNL display response: ${error.message}`));
-                    }
-                });
-            });
-
-            req.on('timeout', () => {
-                req.destroy(new Error(`TRMNL display API timed out after ${timeoutMs}ms`));
-            });
-            req.on('error', (error) => {
-                reject(new Error(`Failed to reach TRMNL display API: ${error.message}`));
-            });
+    async fetchDisplayJson(timeoutMs = this.requestTimeout) {
+        // BYOS stays silent while it renders, so idle and deadline are both
+        // the full timeout (renderTimeout is 120s).
+        return httpGetJson(new URL('/api/display', this.baseUrl), {
+            label: 'TRMNL display API',
+            headers: {
+                ID: this.deviceMac,
+                'Access-Token': this.apiKey
+            },
+            idleTimeoutMs: timeoutMs,
+            deadlineMs: timeoutMs
         });
     }
 
@@ -140,45 +115,24 @@ class TrmnlService {
      * rename over the previous cache — a bad/partial download must never
      * clobber a good cached screen.
      */
-    downloadImage(imageUrl) {
-        return new Promise((resolve, reject) => {
-            const resolvedUrl = new URL(imageUrl, this.baseUrl);
-            const client = resolvedUrl.protocol === 'https:' ? https : http;
-            const tempPath = `${this.getScreenPath()}.tmp`;
+    async downloadImage(imageUrl) {
+        const resolvedUrl = new URL(imageUrl, this.baseUrl);
+        const tempPath = `${this.getScreenPath()}.tmp`;
 
-            const req = client.get(resolvedUrl, { timeout: this.imageTimeout }, (res) => {
-                if (res.statusCode !== 200) {
-                    res.resume();
-                    reject(new Error(`TRMNL image download returned HTTP ${res.statusCode}`));
-                    return;
-                }
-
-                const chunks = [];
-                res.on('data', (chunk) => chunks.push(chunk));
-                res.on('end', () => {
-                    const buffer = Buffer.concat(chunks);
-
-                    if (!buffer.subarray(0, 8).equals(PNG_MAGIC)) {
-                        reject(new Error('TRMNL image is not PNG (BYOS may be serving BMP — see TRMNL_SETUP.md)'));
-                        return;
-                    }
-
-                    try {
-                        this.ensureCacheDir();
-                        fs.writeFileSync(tempPath, buffer);
-                        fs.renameSync(tempPath, this.getScreenPath());
-                        resolve(this.getScreenPath());
-                    } catch (error) {
-                        reject(error);
-                    }
-                });
-            });
-
-            req.on('timeout', () => {
-                req.destroy(new Error(`TRMNL image download timed out after ${this.imageTimeout}ms`));
-            });
-            req.on('error', reject);
+        const buffer = await httpGet(resolvedUrl, {
+            label: 'TRMNL image download',
+            idleTimeoutMs: this.imageTimeout,
+            deadlineMs: 4 * this.imageTimeout
         });
+
+        if (!buffer.subarray(0, 8).equals(PNG_MAGIC)) {
+            throw new Error('TRMNL image is not PNG (BYOS may be serving BMP — see TRMNL_SETUP.md)');
+        }
+
+        this.ensureCacheDir();
+        fs.writeFileSync(tempPath, buffer);
+        fs.renameSync(tempPath, this.getScreenPath());
+        return this.getScreenPath();
     }
 
     /**
