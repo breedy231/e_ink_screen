@@ -7,7 +7,10 @@
  * Run with: node server/generate.test.js
  */
 
-const { getAvailableLayouts, loadLayout, isValidLayoutName } = require('./generate');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { getAvailableLayouts, loadLayout, isValidLayoutName, optimizeForEink } = require('./generate');
 const { COMPONENT_REGISTRY, getLayoutDataNeeds, enrichLayoutWithData } = require('./dashboard-engine');
 
 let testsPassed = 0;
@@ -99,5 +102,118 @@ check(JSON.stringify(weatherLayout) === before, 'input still unchanged after inj
 const clockIndex = weatherLayout.components.findIndex(component => component.type === 'clock');
 check(clockIndex < 0 || !('weatherData' in (enriched.components[clockIndex].config || {})), 'components that do not need weather get nothing');
 
-console.log(`\n${testsPassed} passed, ${testsFailed} failed`);
-process.exit(testsFailed > 0 ? 1 : 0);
+// Fake "python" programs: the optimizer calls <bin> <script.py> <input> -o <output>,
+// so in a shell script $2 is the input file and $4 the output file.
+const TEMP_DIR = path.join(__dirname, '..', 'temp');
+
+function dashboardTempFiles() {
+    return fs.existsSync(TEMP_DIR) ? fs.readdirSync(TEMP_DIR).filter(f => f.startsWith('dashboard_')).sort() : [];
+}
+
+function processAlive(pid) {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (e) {
+        return e.code === 'EPERM';
+    }
+}
+
+function within(ms, promise, what) {
+    let timer;
+    const cap = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} still pending after ${ms}ms`)), ms); });
+    return Promise.race([promise, cap]).finally(() => clearTimeout(timer));
+}
+
+async function waitUntilGone(pid, ms) {
+    const until = Date.now() + ms;
+    while (processAlive(pid) && Date.now() < until) {
+        await new Promise(r => setTimeout(r, 50));
+    }
+    return !processAlive(pid);
+}
+
+async function runOptimizer(fakeDir, name, body, options) {
+    const bin = path.join(fakeDir, name);
+    fs.writeFileSync(bin, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    fs.chmodSync(bin, 0o755);
+    const logs = [];
+    const input = Buffer.from('original-bytes');
+    const filesBefore = dashboardTempFiles();
+    const started = Date.now();
+    const result = await within(5000, optimizeForEink(input, (msg, level = 'INFO') => logs.push({ msg, level }), { pythonBin: bin, ...options }), `optimizeForEink(${name})`);
+    return {
+        input,
+        result,
+        logs,
+        elapsed: Date.now() - started,
+        leftover: dashboardTempFiles().filter(f => !filesBefore.includes(f)),
+    };
+}
+
+async function optimizerTests() {
+    const fakeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-python-'));
+    try {
+        console.log('\nTest 8: optimizeForEink gives up on a stuck optimizer');
+        const stuck = await runOptimizer(fakeDir, 'stuck.sh', 'exec sleep 30', { timeoutMs: 200 });
+        check(stuck.result === stuck.input, 'resolves the original buffer');
+        check(stuck.elapsed >= 150 && stuck.elapsed < 3000, `resolves soon after the deadline (${stuck.elapsed}ms)`);
+        const warns = stuck.logs.filter(l => l.level === 'WARN');
+        check(warns.length === 1 && warns[0].msg === 'E-ink optimization timed out after 200ms, using original image', `one timeout WARN (${warns.map(w => w.msg).join(' | ')})`);
+        check(stuck.logs.length === 1, `nothing else logged (${stuck.logs.length} lines)`);
+        check(stuck.leftover.length === 0, `no temp files left (${stuck.leftover.join(', ')})`);
+        // The late close event after the kill must not log or change anything.
+        await new Promise(r => setTimeout(r, 300));
+        check(stuck.logs.length === 1, 'still one log line after the killed process closed');
+
+        // A cold shell can take more than 200ms to start, so the pid is only
+        // reliably written with a longer deadline.
+        const pidFile = path.join(fakeDir, 'stuck.pid');
+        const pidRun = await runOptimizer(fakeDir, 'stuck-pid.sh', `echo $$ > "${pidFile}"\nexec sleep 30`, { timeoutMs: 3000 });
+        check(pidRun.result === pidRun.input && pidRun.elapsed < 5000, `second stuck run also gives up (${pidRun.elapsed}ms)`);
+        const stuckPid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8').trim()) : NaN;
+        check(Number.isInteger(stuckPid), 'the fake program started and recorded its pid');
+        check(Number.isInteger(stuckPid) && await waitUntilGone(stuckPid, 3000), 'the stuck process is gone');
+
+        console.log('\nTest 9: optimizeForEink with a program that works');
+        const good = await runOptimizer(fakeDir, 'good.sh', 'cp "$2" "$4"; printf x >> "$4"');
+        check(good.result.toString() === 'original-bytesx', 'returns the optimized bytes');
+        check(good.logs.length === 0, 'logs nothing');
+        check(good.leftover.length === 0, 'no temp files left');
+
+        console.log('\nTest 10: optimizeForEink with a program that fails');
+        const failed = await runOptimizer(fakeDir, 'fail.sh', 'exit 3');
+        check(failed.result === failed.input, 'exit 3 -> original buffer');
+        const failWarns = failed.logs.filter(l => l.level === 'WARN');
+        check(failWarns.length === 1 && failWarns[0].msg === 'E-ink optimization failed (code 3), using original image', 'exit 3 -> the existing WARN');
+        check(failed.leftover.length === 0, 'no temp files left');
+
+        console.log('\nTest 11: optimizeForEink when nothing is written');
+        const silent = await runOptimizer(fakeDir, 'silent.sh', 'exit 0');
+        check(silent.result === silent.input, 'exit 0 with no output file -> original buffer');
+        check(silent.leftover.length === 0, 'no temp files left');
+
+        console.log('\nTest 12: optimizeForEink with a missing program');
+        const filesBefore = dashboardTempFiles();
+        const missingLogs = [];
+        const missingInput = Buffer.from('original-bytes');
+        const missingResult = await optimizeForEink(missingInput, (msg, level = 'INFO') => missingLogs.push({ msg, level }), { pythonBin: path.join(fakeDir, 'no-such-program') });
+        check(missingResult === missingInput, 'original buffer');
+        const errors = missingLogs.filter(l => l.level === 'ERROR');
+        check(errors.length === 1 && errors[0].msg.startsWith('Python spawn error ('), 'the existing ERROR, once');
+        check(missingLogs.length === 1, 'nothing else logged');
+        check(dashboardTempFiles().filter(f => !filesBefore.includes(f)).length === 0, 'no temp files left');
+        await new Promise(r => setTimeout(r, 100));
+        check(missingLogs.length === 1, 'a later close event logs nothing more');
+    } finally {
+        fs.rmSync(fakeDir, { recursive: true, force: true });
+    }
+}
+
+optimizerTests().then(() => {
+    console.log(`\n${testsPassed} passed, ${testsFailed} failed`);
+    process.exit(testsFailed > 0 ? 1 : 0);
+}, (error) => {
+    console.log(`  ✗ optimizer tests crashed: ${error.stack}`);
+    process.exit(1);
+});
