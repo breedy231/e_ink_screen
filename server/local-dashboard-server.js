@@ -27,6 +27,12 @@ function batteryLevelFromQuery(raw) {
  * Dashboard generation lives in generate.js (shared with the CLI).
  */
 
+// Feeds shown on /health, in this order. These are the names the services
+// report under (reporterFor / health.report in each *-service.js); a feed added
+// there must be added here too, or it will not show on /health.
+const HEALTH_FEEDS = ['weather', 'calendar', 'todoist', 'fitness', 'rss',
+    'transit-bus', 'transit-train', 'transit-alerts', 'horoscope'];
+
 class LocalDashboardServer {
     constructor(options = {}) {
         this.port = options.port || config.PORT;
@@ -469,6 +475,43 @@ class LocalDashboardServer {
         }
     }
 
+    /**
+     * The feeds block of /health: what feed-health.js has recorded, in a fixed
+     * order. Reads recorded facts only; it never fetches or calls a service.
+     * Horoscope is listed only once it has been reported (it is a spike).
+     */
+    feedsForHealth() {
+        const all = this.feedHealth.all();
+        const iso = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
+        const names = HEALTH_FEEDS.filter((name) => name !== 'horoscope' || name in all);
+        const feeds = {};
+        for (const name of names) {
+            const entry = all[name] || FeedHealth.blank();
+            feeds[name] = {
+                state: entry.state,
+                lastOkAt: iso(entry.lastOkAt),
+                failingSince: iso(entry.failingSince),
+                failures: entry.failures,
+                lastError: entry.lastError
+            };
+        }
+        return feeds;
+    }
+
+    /** The devices block of /health: monitored devices only, never ids typed in a URL. */
+    devicesForHealth() {
+        const devices = {};
+        for (const id of this.deviceAlerts.monitored) {
+            const staleness = this.deviceAlerts.get(id).staleness;
+            const last = staleness ? staleness.lastFetchAt : null;
+            devices[id] = {
+                monitored: true,
+                lastFetchAt: Number.isFinite(last) ? new Date(last).toISOString() : null
+            };
+        }
+        return devices;
+    }
+
     handleHealthCheck(req, res) {
         const trmnlMeta = this.services.trmnl.loadMeta();
         const status = {
@@ -486,7 +529,12 @@ class LocalDashboardServer {
                 mode: config.TRMNL_MODE,
                 configured: this.services.trmnl.isConfigured(),
                 lastScreenFetchedAt: trmnlMeta.fetchedAt ? new Date(trmnlMeta.fetchedAt).toISOString() : null
-            }
+            },
+            // Always HTTP 200 and status 'healthy' whatever the feeds do:
+            // kindle/fetch-dashboard.sh gives up on an error from /health, so
+            // a failing feed must not blank the wall.
+            feeds: this.feedsForHealth(),
+            devices: this.devicesForHealth()
         };
 
         res.writeHead(200, {

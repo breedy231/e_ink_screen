@@ -573,6 +573,109 @@ async function main() {
         now = BASE;
     }
 
+    console.log('\nTest 10: /health shows each feed and each monitored device');
+    {
+        now = BASE;
+        config.TRMNL_MODE = 'off';
+        const s = makeServer();
+        let healthFetchCalls = 0;
+        const health = async () => {
+            const before = fetchCalls;
+            const res = await get(s, '/health');
+            healthFetchCalls += fetchCalls - before;
+            return { res, body: JSON.parse(text(res)) };
+        };
+        const FEEDS = ['weather', 'calendar', 'todoist', 'fitness', 'rss',
+            'transit-bus', 'transit-train', 'transit-alerts'];
+
+        // No service fetch method may run for /health (path helpers are not fetches).
+        let fetchCalls = 0;
+        for (const service of Object.values(s.services)) {
+            for (const name of Object.getOwnPropertyNames(Object.getPrototypeOf(service))) {
+                if (/^(get|fetch)/.test(name) && !/Path/.test(name) && typeof service[name] === 'function') {
+                    service[name] = async () => { fetchCalls++; return {}; };
+                }
+            }
+        }
+
+        let { res, body } = await health();
+        assertEquals(res.statusCode, 200, 'fresh: 200');
+        assertEquals(body.status, 'healthy', 'fresh: status healthy');
+        for (const key of ['timestamp', 'uptime', 'version', 'layout', 'cache', 'trmnl']) {
+            check(key in body, `fresh: old key ${key} still present`);
+        }
+        assertEquals(JSON.stringify(Object.keys(body.feeds)), JSON.stringify(FEEDS),
+            'fresh: feeds listed in fixed order, no horoscope');
+        check(FEEDS.every((n) => body.feeds[n].state === 'unknown'), 'fresh: every feed unknown');
+        assertEquals(body.feeds.todoist.lastOkAt, null, 'fresh: lastOkAt null');
+        assertEquals(body.feeds.todoist.failures, 0, 'fresh: failures 0');
+        assertEquals(JSON.stringify(Object.keys(body.devices)), '["v0"]', 'fresh: only v0 listed');
+        assertEquals(body.devices.v0.monitored, true, 'fresh: v0 monitored');
+        assertEquals(body.devices.v0.lastFetchAt, null, 'fresh: v0 lastFetchAt null');
+
+        // A failing todoist, through the real /api/todoist route.
+        let todoistFails = true;
+        s.services.todoist.getTodoistData = async () => {
+            s.feedHealth.report('todoist', todoistFails
+                ? { outcome: 'failed', error: new Error('Todoist API returned HTTP 503 from https://api.todoist.com/x?token=SECRET') }
+                : { outcome: 'ok' });
+            return {};
+        };
+        await get(s, '/api/todoist');
+        ({ res, body } = await health());
+        assertEquals(res.statusCode, 200, 'failing todoist: still 200');
+        assertEquals(body.status, 'healthy', 'failing todoist: status still healthy');
+        assertEquals(body.feeds.todoist.state, 'failing', 'failing todoist: state failing');
+        assertEquals(body.feeds.todoist.failures, 1, 'failing todoist: failures 1');
+        assertEquals(body.feeds.todoist.failingSince, new Date(BASE).toISOString(), 'failing todoist: failingSince is an ISO string');
+        check(body.feeds.todoist.lastError.includes('HTTP 503'), 'failing todoist: lastError kept');
+        check(!text(res).includes('api.todoist.com') && !text(res).includes('SECRET'), 'failing todoist: URL not in the body', text(res));
+        assertEquals(body.feeds.weather.state, 'unknown', 'failing todoist: others unaffected');
+
+        todoistFails = false;
+        now = BASE + 5 * MIN;
+        await get(s, '/api/todoist');
+        ({ body } = await health());
+        assertEquals(body.feeds.todoist.state, 'ok', 'recovered: state ok');
+        assertEquals(body.feeds.todoist.failingSince, null, 'recovered: failingSince null');
+        assertEquals(body.feeds.todoist.lastOkAt, new Date(BASE + 5 * MIN).toISOString(), 'recovered: lastOkAt is the fake now');
+
+        // Horoscope is listed only once it has been reported.
+        s.feedHealth.report('horoscope', { outcome: 'ok' });
+        ({ body } = await health());
+        assertEquals(JSON.stringify(Object.keys(body.feeds)), JSON.stringify([...FEEDS, 'horoscope']),
+            'horoscope listed last once reported');
+        assertEquals(body.feeds.horoscope.state, 'ok', 'horoscope state ok');
+
+        // Devices.
+        s.generateDashboardBuffer = async () => Buffer.from('png');
+        now = BASE + 10 * MIN;
+        await get(s, '/dashboard?battery=50');
+        ({ body } = await health());
+        assertEquals(body.devices.v0.lastFetchAt, new Date(BASE + 10 * MIN).toISOString(), 'v0 lastFetchAt is the fake now');
+        now = BASE + 20 * MIN;
+        await get(s, '/dashboard?device=stranger');
+        ({ body } = await health());
+        assertEquals(body.devices.v0.lastFetchAt, new Date(BASE + 10 * MIN).toISOString(), 'stranger: v0 unchanged');
+        check(!('stranger' in body.devices), 'stranger: not listed');
+
+        assertEquals(healthFetchCalls, 0, '/health called no service fetch method');
+    }
+
+    console.log('\nTest 11: /health lists every monitored device');
+    {
+        now = BASE;
+        const s = makeServer({ monitoredDevices: ['v0', 'kitchen'] });
+        s.generateDashboardBuffer = async () => Buffer.from('png');
+        now = BASE + MIN;
+        await get(s, '/dashboard?device=kitchen');
+        const body = JSON.parse(text(await get(s, '/health')));
+        assertEquals(JSON.stringify(Object.keys(body.devices)), '["v0","kitchen"]', 'v0 and kitchen listed');
+        assertEquals(body.devices.kitchen.lastFetchAt, new Date(BASE + MIN).toISOString(), 'kitchen lastFetchAt set');
+        assertEquals(body.devices.v0.lastFetchAt, null, 'v0 untouched by kitchen fetch');
+        now = BASE;
+    }
+
 }
 
 main().then(() => {
