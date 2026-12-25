@@ -40,5 +40,12 @@ assertEquals(
     'Chicago evening is still the 12th'
 );
 
+console.log('\nTest 4: dayOfYear with a time zone uses that zone\'s calendar date');
+assertEquals(dayOfYear(new Date('2026-06-02T03:00:00Z'), 'America/Chicago'), 152, 'Chicago: still June 1');
+assertEquals(dayOfYear(new Date('2026-06-02T03:00:00Z'), 'UTC'), 153, 'UTC: already June 2');
+assertEquals(dayOfYear(new Date('2027-01-01T03:00:00Z'), 'America/Chicago'), 365, 'Chicago: still Dec 31, common year');
+assertEquals(dayOfYear(new Date('2024-12-31T18:00:00Z'), 'America/Chicago'), 366, 'Chicago: Dec 31, leap year');
+assertEquals(dayOfYear(new Date('2026-06-02T03:00:00Z'), 'Asia/Tokyo'), 153, 'Tokyo: June 2 at noon');
+
 console.log(`\n${testsPassed} passed, ${testsFailed} failed`);
 process.exit(testsFailed > 0 ? 1 : 0);

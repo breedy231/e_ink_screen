@@ -396,7 +396,8 @@ class PokemonSelector {
         const topCandidates = scored.filter(p => p.score === topScore);
 
         // Use date-based seed to pick deterministically from top candidates
-        const seed = date.getFullYear() * 1000 + dayOfYear(date);
+        // Year and day both from the configured zone, like todayStr and the holiday.
+        const seed = Number(todayStr.slice(0, 4)) * 1000 + dayOfYear(date, this.timezone);
         const rng = this._seededRandom(seed);
         const index = Math.floor(rng() * topCandidates.length);
         const selected = topCandidates[index];
