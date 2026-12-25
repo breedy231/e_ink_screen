@@ -5,6 +5,7 @@ const { URL } = require('url');
 const config = require('./config');
 const { generateDashboard, optimizeForEink, createServices } = require('./generate');
 const { FeedHealth } = require('./feed-health');
+const { FeedAlertState, MIN_FAILURES, feedLabel } = require('./feed-alert');
 const { sendDiscordNotification } = require('./notify');
 const { DeviceAlertRegistry } = require('./device-alerts');
 const { TrmnlStalenessAlertState } = require('./trmnl-staleness-alert');
@@ -26,6 +27,12 @@ function batteryLevelFromQuery(raw) {
  * Thin HTTP layer: routing, caching, and battery notifications.
  * Dashboard generation lives in generate.js (shared with the CLI).
  */
+
+/** 125 -> '2h 5m', 45 -> '45m'. */
+function formatDuration(minutes) {
+    const m = Math.max(0, Math.round(minutes));
+    return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
+}
 
 // Feeds shown on /health, in this order. These are the names the services
 // report under (reporterFor / health.report in each *-service.js); a feed added
@@ -63,7 +70,9 @@ class LocalDashboardServer {
 
         // Long-lived services so weather/calendar caches persist across requests
         // Tracks whether each data feed works (feed-health.js); later steps read it.
-        this.feedHealth = new FeedHealth();
+        // Each report also asks whether the feed has been broken long enough to alert (checkFeedAndNotify).
+        this.feedAlerts = new Map(); // feed name -> FeedAlertState, made on first use
+        this.feedHealth = new FeedHealth({ onReport: (name, entry) => this.checkFeedAndNotify(name, entry) });
         this.services = createServices({ mockData: false, cacheRoot: options.cacheRoot, health: this.feedHealth });
 
         // Pi->BYOS leg watchdog — the Kindle-side staleness alert can't see
@@ -125,6 +134,68 @@ class LocalDashboardServer {
             : 'Alert not delivered; not retrying (3 tries used, episode ended, or bedtime window closed)', 'WARN');
     }
 
+    /**
+     * Send one Discord embed. Success and failure are logged; on failure
+     * `onFailed()` (the alert state's sendFailed) says whether it will be tried
+     * again, and that is logged too. Never throws: sendDiscordNotification
+     * rejects instead.
+     */
+    sendAlert(embed, onFailed) {
+        return sendDiscordNotification(this.discordWebhookUrl, embed).then(() => {
+            this.log('Discord notification sent');
+        }).catch((err) => {
+            this.log(`Discord notification error: ${err.message}`, 'ERROR');
+            this.logRetry(onFailed());
+        });
+    }
+
+    /**
+     * Called each time a data feed reports (feed-health.js onReport), which is
+     * when we learn something: there is no timer. Sends one alert per outage
+     * once the feed has failed for FEED_ALERT_AFTER_MS and at least
+     * MIN_FAILURES times (feed-alert.js decides). Does nothing without a webhook.
+     */
+    checkFeedAndNotify(name, health) {
+        if (!this.discordWebhookUrl) return;
+
+        let state = this.feedAlerts.get(name);
+        if (!state) {
+            const minFailures = Object.prototype.hasOwnProperty.call(MIN_FAILURES, name) ? MIN_FAILURES[name] : undefined;
+            state = new FeedAlertState({ thresholdMs: config.FEED_ALERT_AFTER_MS, minFailures });
+            this.feedAlerts.set(name, state);
+        }
+
+        const decision = state.evaluate(health, Date.now());
+        if (!decision.notify) return;
+
+        const label = feedLabel(name);
+        const tries = health.failures === 1 ? '1 try' : `${health.failures} tries`;
+        const failingFor = formatDuration(decision.failingMinutes);
+        const description = Number.isFinite(health.lastOkAt)
+            ? `No good reply for **${failingFor}** (${tries}). The screen shows data from **${new Date(health.lastOkAt).toLocaleString('en-US', { timeZone: config.TIMEZONE })}**.`
+            : `No good reply for **${failingFor}** (${tries}). The server has had no good reply since it started, so the tile may show sample data.`;
+
+        this.log(`${label} feed failing for ${failingFor} (${tries}) — sending Discord notification`, 'WARN');
+
+        const embed = {
+            title: `${label} feed failing`,
+            description,
+            color: 0xE67E22, // orange, as for the stale screen
+            fields: [
+                { name: 'Last error', value: health.lastError || 'unknown error', inline: false },
+                { name: 'Time', value: new Date(Date.now()).toLocaleString('en-US', { timeZone: config.TIMEZONE }), inline: true }
+            ]
+        };
+        const onFailed = () => state.sendFailed(decision.sendId);
+        try {
+            this.sendAlert(embed, onFailed);
+        } catch (err) {
+            // A send that throws instead of rejecting: same as a failed send.
+            this.log(`Discord notification error: ${err && err.message}`, 'ERROR');
+            this.logRetry(onFailed());
+        }
+    }
+
     checkBatteryAndNotify(device, batteryLevel, chargingStatus) {
         if (!this.discordWebhookUrl) return;
         // Null when this device has no battery alerting — e.g. a screen on a
@@ -141,7 +212,7 @@ class LocalDashboardServer {
 
         this.log(`[${device.id}] Battery ${severity.toLowerCase()}: ${level}% — sending Discord notification`, 'WARN');
 
-        sendDiscordNotification(this.discordWebhookUrl, {
+        this.sendAlert({
             title: `${device.profile.label} Battery ${severity}`,
             description: `Battery at **${level}%**. ${critical ? 'Charge immediately!' : 'Time to charge soon.'}`,
             color,
@@ -151,12 +222,7 @@ class LocalDashboardServer {
                 { name: 'Severity', value: severity, inline: true },
                 { name: 'Time', value: new Date().toLocaleString('en-US', { timeZone: config.TIMEZONE }), inline: true }
             ]
-        }).then(() => {
-            this.log('Discord notification sent');
-        }).catch((err) => {
-            this.log(`Discord notification error: ${err.message}`, 'ERROR');
-            this.logRetry(device.battery.sendFailed(decision.sendId));
-        });
+        }, () => device.battery.sendFailed(decision.sendId));
     }
 
     checkBedtimeAndNotify(device, batteryLevel, chargingStatus) {
@@ -173,7 +239,7 @@ class LocalDashboardServer {
 
         this.log(`[${device.id}] Bedtime check: battery ${level}% below safe overnight level — sending Discord notification`, 'WARN');
 
-        sendDiscordNotification(this.discordWebhookUrl, {
+        this.sendAlert({
             title: `${device.profile.label} Needs Charging Tonight`,
             description: `Battery at **${level}%** going into the overnight window. It will likely die before morning — put it on the charger tonight.`,
             color: 0xE67E22, // orange
@@ -183,12 +249,7 @@ class LocalDashboardServer {
                 { name: 'Safe level', value: `${config.BEDTIME_SAFE_LEVEL}%`, inline: true },
                 { name: 'Time', value: new Date().toLocaleString('en-US', { timeZone: config.TIMEZONE }), inline: true }
             ]
-        }).then(() => {
-            this.log('Discord notification sent');
-        }).catch((err) => {
-            this.log(`Discord notification error: ${err.message}`, 'ERROR');
-            this.logRetry(device.bedtime.sendFailed(decision.sendId, Date.now()));
-        });
+        }, () => device.bedtime.sendFailed(decision.sendId, Date.now()));
     }
 
     /**
@@ -209,7 +270,7 @@ class LocalDashboardServer {
 
             this.log(`[${device.id}] Silent for ${decision.silentMinutes} min during active hours — sending Discord notification`, 'WARN');
 
-            sendDiscordNotification(this.discordWebhookUrl, {
+            this.sendAlert({
                 title: `${device.profile.label} Silent`,
                 description: `No fetch from **${device.profile.label}** in **${decision.silentMinutes} min** during active hours. It may be dead, crashed, or off WiFi.`,
                 color: 0xED4245,
@@ -218,12 +279,7 @@ class LocalDashboardServer {
                     { name: 'Silent for', value: `${decision.silentMinutes} min`, inline: true },
                     { name: 'Time', value: new Date().toLocaleString('en-US', { timeZone: config.TIMEZONE }), inline: true }
                 ]
-            }).then(() => {
-                this.log('Discord notification sent');
-            }).catch((err) => {
-                this.log(`Discord notification error: ${err.message}`, 'ERROR');
-                this.logRetry(device.staleness.sendFailed(decision.sendId));
-            });
+            }, () => device.staleness.sendFailed(decision.sendId));
         }
     }
 
@@ -309,7 +365,7 @@ class LocalDashboardServer {
             ? `BYOS screen fetches have been failing — the Kindle is showing a screen last fetched **${decision.staleMinutes} min ago**. Check the BYOS container / Mac reachability (\`${config.TRMNL_BASE_URL}\`).`
             : `BYOS screen fetches have been failing for **${decision.staleMinutes} min** and there is no cached screen at all — the Kindle is on the fallback layout. Check the BYOS container / Mac reachability (\`${config.TRMNL_BASE_URL}\`).`;
 
-        sendDiscordNotification(this.discordWebhookUrl, {
+        this.sendAlert({
             title: 'Kindle Dashboard Screen Stale',
             description,
             color: 0xE67E22, // orange — screen still shows something, unlike device-silent red
@@ -318,12 +374,7 @@ class LocalDashboardServer {
                 { name: 'BYOS', value: String(config.TRMNL_BASE_URL), inline: true },
                 { name: 'Time', value: new Date().toLocaleString('en-US', { timeZone: config.TIMEZONE }), inline: true }
             ]
-        }).then(() => {
-            this.log('Discord notification sent');
-        }).catch((err) => {
-            this.log(`Discord notification error: ${err.message}`, 'ERROR');
-            this.logRetry(this.trmnlStaleness.sendFailed(decision.sendId));
-        });
+        }, () => this.trmnlStaleness.sendFailed(decision.sendId));
     }
 
     /**

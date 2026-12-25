@@ -14,6 +14,17 @@ const os = require('os');
 const path = require('path');
 const { createServices } = require('./generate');
 const config = require('./config');
+// Record what the four existing alerts send (Test 12) without a network. Must
+// happen before the server module is loaded, which takes the function at require
+// time. With no recorder set it passes straight through to the real sender.
+const notifyModule = require('./notify');
+const realSendDiscord = notifyModule.sendDiscordNotification;
+let sentRecorder = null;
+notifyModule.sendDiscordNotification = (url, payload, opts) => {
+    if (!sentRecorder) return realSendDiscord(url, payload, opts);
+    sentRecorder.push(payload);
+    return Promise.resolve();
+};
 const LocalDashboardServer = require('./local-dashboard-server');
 
 let testsPassed = 0;
@@ -675,6 +686,269 @@ async function main() {
         assertEquals(body.devices.v0.lastFetchAt, null, 'v0 untouched by kitchen fetch');
         now = BASE;
     }
+
+    console.log('\nTest 12: the four existing alerts send the same embeds (same as before the sendAlert refactor; checked against HEAD)');
+    {
+        const RealDate = Date;
+        class FrozenDate extends RealDate {
+            constructor(...args) { if (args.length) super(...args); else super(now); }
+        }
+        global.Date = FrozenDate;
+        const sent = [];
+        sentRecorder = sent;
+        const tick = () => new Promise((resolve) => setImmediate(resolve));
+        try {
+            const timeAt = (ms) => new RealDate(ms).toLocaleString('en-US', { timeZone: config.TIMEZONE });
+
+            // battery
+            now = BASE;
+            let s = makeServer();
+            s.discordWebhookUrl = 'https://example.invalid/hook';
+            s.checkBatteryAndNotify(s.deviceAlerts.get('v0'), 10, '0');
+            await tick();
+            // bedtime (21:10 CDT, inside the window)
+            now = BASE + 70 * MIN;
+            s.checkBedtimeAndNotify(s.deviceAlerts.get('v0'), 10, '0');
+            await tick();
+            // staleness
+            now = BASE;
+            s.checkStaleness();
+            now = BASE + 60 * MIN;
+            s.checkStaleness();
+            await tick();
+            // trmnl staleness
+            now = BASE;
+            s.checkTrmnlStalenessAndNotify({ source: 'expired-cache', fetchedAt: BASE - 5 * MIN });
+            now = BASE + 40 * MIN;
+            s.checkTrmnlStalenessAndNotify({ source: 'expired-cache', fetchedAt: BASE - 5 * MIN });
+            await tick();
+
+            const label = s.deviceAlerts.get('v0').profile.label;
+            const expected = [
+                {
+                    title: `${label} Battery Low`,
+                    description: 'Battery at **10%**. Time to charge soon.',
+                    color: 0xFEE75C,
+                    fields: [
+                        { name: 'Device', value: label, inline: true },
+                        { name: 'Battery', value: '10%', inline: true },
+                        { name: 'Severity', value: 'Low', inline: true },
+                        { name: 'Time', value: timeAt(BASE), inline: true }
+                    ]
+                },
+                {
+                    title: `${label} Needs Charging Tonight`,
+                    description: 'Battery at **10%** going into the overnight window. It will likely die before morning — put it on the charger tonight.',
+                    color: 0xE67E22,
+                    fields: [
+                        { name: 'Device', value: label, inline: true },
+                        { name: 'Battery', value: '10%', inline: true },
+                        { name: 'Safe level', value: `${config.BEDTIME_SAFE_LEVEL}%`, inline: true },
+                        { name: 'Time', value: timeAt(BASE + 70 * MIN), inline: true }
+                    ]
+                },
+                {
+                    title: `${label} Silent`,
+                    description: `No fetch from **${label}** in **60 min** during active hours. It may be dead, crashed, or off WiFi.`,
+                    color: 0xED4245,
+                    fields: [
+                        { name: 'Device', value: label, inline: true },
+                        { name: 'Silent for', value: '60 min', inline: true },
+                        { name: 'Time', value: timeAt(BASE + 60 * MIN), inline: true }
+                    ]
+                },
+                {
+                    title: 'Kindle Dashboard Screen Stale',
+                    description: `BYOS screen fetches have been failing — the Kindle is showing a screen last fetched **45 min ago**. Check the BYOS container / Mac reachability (\`${config.TRMNL_BASE_URL}\`).`,
+                    color: 0xE67E22,
+                    fields: [
+                        { name: 'Stale for', value: '45 min', inline: true },
+                        { name: 'BYOS', value: String(config.TRMNL_BASE_URL), inline: true },
+                        { name: 'Time', value: timeAt(BASE + 40 * MIN), inline: true }
+                    ]
+                }
+            ];
+            assertEquals(sent.length, 4, 'four alerts sent');
+            for (let i = 0; i < expected.length; i++) {
+                check(JSON.stringify(sent[i]) === JSON.stringify(expected[i]),
+                    `alert ${i + 1} embed unchanged`, JSON.stringify(sent[i]));
+            }
+        } finally {
+            sentRecorder = null;
+            global.Date = RealDate;
+            now = BASE;
+        }
+    }
+
+    // ---- feed alerts (spec 69) --------------------------------------------
+
+    // A server with a (fake) webhook whose alerts are recorded, not sent. Todoist
+    // and CTA are given keys and stubbed fetches, so a failure goes through the
+    // real service -> loadFeed -> FeedHealth -> checkFeedAndNotify path.
+    // The services log each failed fetch; the feed tests cause hundreds.
+    const realConsoleWarn = console.warn;
+    const realConsoleError = console.error;
+    console.warn = () => {};
+    console.error = (...args) => { if (!/fetch failed|health report/.test(String(args[0]))) realConsoleError(...args); };
+    const feedTick = () => new Promise((resolve) => setImmediate(resolve));
+    function makeFeedServer({ webhook = 'https://example.invalid/hook' } = {}) {
+        const s = makeServer({ cacheRoot: fs.mkdtempSync(path.join(CACHE_ROOT, 'feed-')) });
+        s.discordWebhookUrl = webhook;
+        s.alerts = [];
+        s.sendAlert = (embed) => { s.alerts.push(embed); };
+        s.todoistOk = false;
+        s.services.todoist.apiToken = 'tok';
+        s.services.todoist.fetchTasksAndProjects = async () => {
+            if (!s.todoistOk) throw new Error('Todoist API returned HTTP 503 from https://api.todoist.com/x?token=SECRET');
+            return s.services.todoist.loadFixture();
+        };
+        s.fitnessOk = false;
+        s.services.fitness.fetchAll = async () => { throw new Error('FitLocal down'); };
+        return s;
+    }
+    const dropTodoistCache = (s) => fs.rmSync(s.services.todoist.feedCache().file, { force: true });
+    // Ask /api/todoist every 10 minutes from `from` (inclusive) to `to` (inclusive); returns statuses.
+    async function pollTodoist(s, from, to) {
+        const statuses = [];
+        for (let t = from; t <= to; t += 10 * MIN) {
+            now = t;
+            statuses.push((await get(s, '/api/todoist')).statusCode);
+            await feedTick();
+        }
+        return statuses;
+    }
+    const allEqual = (arr, v) => arr.every((x) => x === v);
+
+    console.log('\nTest 13: a feed failing for 2 hours sends one alert');
+    {
+        const s = makeFeedServer();
+        const statuses = await pollTodoist(s, BASE, BASE + 150 * MIN);
+        assertEquals(s.alerts.length, 1, 'one alert for 2h30 of failures');
+        check(allEqual(statuses, 200), 'every answer is still 200', statuses.join(','));
+        const e = s.alerts[0];
+        assertEquals(e.title, 'Todoist feed failing', 'title names the feed');
+        assertEquals(e.color, 0xE67E22, 'orange');
+        // The alert goes out at the first poll at or after 2 h: 13th failure.
+        assertEquals(e.description,
+            `No good reply for **2h 0m** (13 tries). The server has had no good reply since it started, so the tile may show sample data.`,
+            'description: never worked since start');
+        assertEquals(e.fields.map((f) => f.name).join(','), 'Last error,Time', 'fields');
+        assertEquals(e.fields[1].value, new Date(BASE + 120 * MIN).toLocaleString('en-US', { timeZone: config.TIMEZONE }), 'Time field is the Chicago time of the alert');
+        check(e.fields[0].value.includes('HTTP 503'), 'Last error is shown');
+        check(!/https?:\/\/|SECRET|api\.todoist/.test(JSON.stringify(e)), 'no URL, key or token in the embed', JSON.stringify(e));
+        now = BASE;
+    }
+
+    console.log('\nTest 14: works once, then fails for 2 hours: a second alert, with the last good time');
+    {
+        const s = makeFeedServer();
+        await pollTodoist(s, BASE, BASE + 150 * MIN);
+        assertEquals(s.alerts.length, 1, 'first outage: one alert');
+        s.todoistOk = true;
+        now = BASE + 160 * MIN;
+        await get(s, '/api/todoist');
+        await feedTick();
+        dropTodoistCache(s); // the cache file has a real mtime and would look fresh
+        s.todoistOk = false;
+        const statuses = await pollTodoist(s, BASE + 170 * MIN, BASE + 310 * MIN);
+        assertEquals(s.alerts.length, 2, 'second outage: a second alert');
+        check(allEqual(statuses, 200), 'every answer still 200');
+        const e = s.alerts[1];
+        const lastOk = new Date(BASE + 160 * MIN).toLocaleString('en-US', { timeZone: config.TIMEZONE });
+        assertEquals(e.description,
+            `No good reply for **2h 0m** (13 tries). The screen shows data from **${lastOk}**.`,
+            'description names the last good time');
+        now = BASE;
+    }
+
+    console.log('\nTest 15: only the CTA bus call fails');
+    {
+        const s = makeFeedServer();
+        const transit = s.services.transit;
+        transit.busApiKey = 'k';
+        transit.trainApiKey = '';
+        transit.fetchBusPredictions = async () => { throw new Error('CTA bus down'); };
+        transit.fetchAlerts = async () => ({ CTAAlerts: { ErrorCode: '0', Alert: [] } });
+        const statuses = [];
+        for (let t = BASE; t <= BASE + 150 * MIN; t += 10 * MIN) {
+            now = t;
+            statuses.push((await get(s, '/api/transit')).statusCode);
+            await feedTick();
+        }
+        assertEquals(s.alerts.length, 1, 'one alert');
+        assertEquals(s.alerts[0].title, 'CTA bus feed failing', 'it is the bus feed');
+        check(allEqual(statuses, 200), 'every answer still 200');
+        now = BASE;
+    }
+
+    console.log('\nTest 16: Todoist and FitLocal both failing: one alert each');
+    {
+        const s = makeFeedServer();
+        for (let t = BASE; t <= BASE + 150 * MIN; t += 10 * MIN) {
+            now = t;
+            await get(s, '/api/todoist');
+            await get(s, '/api/fitness');
+            await feedTick();
+        }
+        const titles = s.alerts.map((a) => a.title).sort();
+        assertEquals(JSON.stringify(titles), JSON.stringify(['FitLocal feed failing', 'Todoist feed failing']), 'one alert per feed');
+        now = BASE;
+    }
+
+    console.log('\nTest 17: no webhook: no alert, no throw');
+    {
+        const s = makeFeedServer({ webhook: '' });
+        const statuses = await pollTodoist(s, BASE, BASE + 150 * MIN);
+        assertEquals(s.alerts.length, 0, 'nothing sent');
+        check(allEqual(statuses, 200), 'every answer still 200');
+        assertEquals(s.feedAlerts.size, 0, 'no alert state was even made');
+        now = BASE;
+    }
+
+    console.log('\nTest 18: sendAlert throws: the API request still answers 200');
+    {
+        const s = makeFeedServer();
+        let calls = 0;
+        s.sendAlert = () => { calls++; throw new Error('boom'); };
+        const statuses = await pollTodoist(s, BASE, BASE + 150 * MIN);
+        check(calls >= 1, 'sendAlert was tried');
+        check(allEqual(statuses, 200), 'every answer still 200', statuses.join(','));
+        now = BASE;
+    }
+
+    console.log('\nTest 19: a send that fails each time is tried 3 times, then quiet');
+    {
+        const s = makeFeedServer({ webhook: 'not a url' });
+        const real = LocalDashboardServer.prototype.sendAlert;
+        let tries = 0;
+        s.sendAlert = (embed, onFailed) => { tries++; return real.call(s, embed, onFailed); };
+        const lines = [];
+        s.log = (message, level) => lines.push(`${level || 'INFO'}: ${message}`);
+        await pollTodoist(s, BASE, BASE + 200 * MIN);
+        assertEquals(tries, 3, 'sent 3 times, not more');
+        assertEquals(lines.filter((l) => l.includes('Discord notification error')).length, 3, 'three failures logged');
+        assertEquals(lines.filter((l) => l.includes('will retry')).length, 2, 'two said they will retry');
+        assertEquals(lines.filter((l) => l.includes('not retrying')).length, 1, 'the last gave up');
+        check(!lines.some((l) => l.includes('not a url') || l.includes('SECRET')), 'logs hold no webhook or secret');
+        now = BASE;
+    }
+
+    console.log('\nTest 20: weather needs only 2 failures; an unconfigured feed never alerts');
+    {
+        const s = makeFeedServer();
+        for (let i = 0; i < 2; i++) {
+            now = BASE + i * 130 * MIN;
+            s.feedHealth.report('weather', { outcome: 'failed', error: new Error('down') });
+        }
+        assertEquals(s.alerts.length, 1, 'weather: 2 failures over 2h10 alert');
+        assertEquals(s.alerts[0].title, 'Weather feed failing', 'weather title');
+        s.feedHealth.report('calendar', { outcome: 'unconfigured' });
+        assertEquals(s.alerts.length, 1, 'unconfigured feed: no alert');
+        now = BASE;
+    }
+
+    console.warn = realConsoleWarn;
+    console.error = realConsoleError;
 
 }
 

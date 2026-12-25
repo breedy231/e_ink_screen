@@ -187,6 +187,22 @@ export KINDLE_PASSWORD='...'
 ./deploy-kindle.sh --restart   # ships the full live script set
 ```
 
+### Feed alerts
+
+When a data feed (Todoist, FitLocal, calendar, RSS, CTA bus/train/alerts,
+weather, horoscope) has been failing for 2 hours, the server sends one Discord message,
+"`<feed>` feed failing". It also needs at least 3 failed tries, because feeds
+are only asked when a screen needs them (weather needs 2: it is asked once a
+night). There is no timer: the check runs when a feed is asked. One message per
+outage; a failed send is tried up to 3 times; nothing is sent when the feed
+works again. Without `DISCORD_WEBHOOK_URL` nothing is sent. The time is
+`FEED_ALERT_AFTER_MS` in `~/dashboard-server/.env` (default 7200000 = 2 hours).
+
+Look at `http://<PI_LAN_IP>:3000/health` first: `feeds.<name>` shows the state,
+`failingSince`, `lastOkAt` and the last error. An expired Todoist or calendar
+token is the usual cause and needs a new value in `~/dashboard-server/.env`,
+then a restart of the `kindle-dashboard` service.
+
 ### Monitor System Health (24-hour check)
 
 ```bash
