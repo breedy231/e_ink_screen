@@ -411,12 +411,41 @@ async function runTests() {
         }
         let ok = true;
         try {
-            svc.checkWeatherBody({ current: {} });
-            svc.checkWeatherBody({ current: { weather_code: 1 }, daily: { time: [] } });
+            svc.checkWeatherBody({ current: { temperature_2m: 1 } });
+            svc.checkWeatherBody({ current: { temperature_2m: 1, weather_code: 1 }, daily: { time: [] } });
         } catch (e) {
             ok = false;
         }
-        assert(ok, 'current: {} with no daily passes');
+        assert(ok, 'current with a temperature and no daily passes');
+    }
+
+    console.log('\nTest 13b: checkWeatherBody needs a current temperature');
+    {
+        const { svc } = makeHttpService('check-temp', async () => ({}));
+        const throwsNoTemp = (body) => {
+            try {
+                svc.checkWeatherBody(body);
+                return false;
+            } catch (e) {
+                return e.message === 'Weather API returned no current temperature';
+            }
+        };
+        for (const [label, current] of [
+            ['{}', {}], ['temperature_2m: null', { temperature_2m: null }],
+            ["temperature_2m: ''", { temperature_2m: '' }], ["temperature_2m: 'abc'", { temperature_2m: 'abc' }],
+            ['temperature_2m: NaN', { temperature_2m: NaN }], ['only weather_code', { weather_code: 1 }]
+        ]) {
+            assert(throwsNoTemp({ current }), `${label} throws "no current temperature"`);
+        }
+        for (const [label, temperature_2m] of [['0', 0], ['-12.5', -12.5], ["'61.2'", '61.2']]) {
+            let passed = true;
+            try {
+                svc.checkWeatherBody({ current: { temperature_2m } });
+            } catch (e) {
+                passed = false;
+            }
+            assert(passed, `temperature_2m ${label} passes`);
+        }
     }
 
     console.log('\nTest 14: a 200 reply with no current block keeps the cache');
@@ -439,6 +468,31 @@ async function runTests() {
             assert(typeof data._error === 'string' && data._error.includes('no current block'), '_error names the reason');
             assert(!fs.existsSync(svc.getCacheFilePath()), 'nothing is written to the cache');
             assert(svc.formatWeatherForDashboard(data).current.temperature !== 'N/A', 'and the screen has a temperature');
+        }
+        {
+            const { svc, calls } = makeHttpService('no-temp-expired', async () => ({ current: {} }), { cacheTimeout: 60000 });
+            const file = writeCache(svc, apiData('old'), 61000);
+            const before = fs.readFileSync(file, 'utf8');
+            const data = await svc.getWeatherData();
+            assertEquals(calls.n, 1, 'httpGetJson was called');
+            assertEquals(data._source, 'cache_expired', 'current: {} body: source is cache_expired');
+            assertEquals(data.current.temperature_2m, 50, 'the old temperature is returned');
+            assertEquals(fs.readFileSync(file, 'utf8'), before, 'and the cache file is unchanged');
+            assertEquals(svc.formatWeatherForDashboard(data).current.temperature, '50°F', 'and the screen shows it');
+        }
+        {
+            const { svc, calls } = makeHttpService('no-temp-none', async () => ({ current: {} }));
+            const data = await svc.getWeatherData();
+            assertEquals(calls.n, 1, 'httpGetJson was called');
+            assertEquals(data._source, 'mock_fallback', 'current: {} body, no cache: mock_fallback');
+            assert(typeof data._error === 'string' && data._error.includes('no current temperature'), '_error names the reason');
+            assert(!fs.existsSync(svc.getCacheFilePath()), 'nothing is written to the cache');
+        }
+        {
+            const { svc } = makeHttpService('old-no-temp-cache', async () => { throw new Error('network down'); }, { cacheTimeout: 60000 });
+            writeCache(svc, { current: { weather_code: 1 }, marker: 'bad-old' });
+            const data = await svc.getWeatherData();
+            assertEquals(data._source, 'mock_fallback', 'a cache file with no temperature is not used (and the fetch failed)');
         }
         {
             const { svc, calls } = makeHttpService('good', async () => ({ current: { temperature_2m: 61.2, weather_code: 1 } }));

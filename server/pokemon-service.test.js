@@ -12,6 +12,26 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 
+/**
+ * The UTC instant at which Chicago's wall clock reads y-m-d h:min (m is
+ * 0-based). Independent of the machine's zone, so CI (UTC) and a Mac in
+ * Chicago build the same instants.
+ */
+function chicago(y, m, d, h = 0, min = 0) {
+    const fmt = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Chicago', hourCycle: 'h23',
+        year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric'
+    });
+    const wall = (t) => {
+        const p = Object.fromEntries(fmt.formatToParts(new Date(t)).map((x) => [x.type, Number(x.value)]));
+        return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+    };
+    const target = Date.UTC(y, m, d, h, min);
+    let t = target;
+    for (let i = 0; i < 3; i++) t += target - wall(t);
+    return new Date(t);
+}
+
 // A tiny complete PNG: signature, filler, then an IEND chunk (no canvas needed).
 const PNG = Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
@@ -100,7 +120,7 @@ async function runTests() {
 
     // Test 3: Pokemon name lookup from database
     console.log('Test 3: Pokemon Name Lookup');
-    const service = new PokemonService({ mockData: false });
+    const service = new PokemonService({ mockData: false, timezone: 'America/Chicago' });
     const name = service.getPokemonName(25);
     assert(name === 'Pikachu' || name.includes('#25'), `Pokemon #25 name lookup works: ${name}`);
     console.log();
@@ -150,7 +170,7 @@ async function runTests() {
 
     // Test 7: PokemonSelector - Weather type mapping
     console.log('Test 7: Weather Type Mapping');
-    const selector = new PokemonSelector();
+    const selector = new PokemonSelector({ timezone: 'America/Chicago' });
     const rainyWeather = { current: { icon: 'rain', temperature: '55°F' } };
     const weatherTypes = selector.getWeatherTypes(rainyWeather);
     assert(weatherTypes.includes('water'), 'Rain maps to water type');
@@ -164,12 +184,12 @@ async function runTests() {
     // Test 8: PokemonSelector - Holiday detection
     console.log('Test 8: Holiday Detection');
     // Use noon times to avoid timezone issues
-    const halloween = selector.getHolidayContext(new Date('2025-10-31T12:00:00'));
+    const halloween = selector.getHolidayContext(new Date('2025-10-31T17:00:00Z'));
     assert(halloween !== null, 'October 31 is detected as a holiday');
     assert(halloween.name === 'Halloween', `Holiday name is Halloween: ${halloween.name}`);
     assert(halloween.types.includes('ghost'), 'Halloween includes ghost type');
 
-    const christmas = selector.getHolidayContext(new Date('2025-12-25T12:00:00'));
+    const christmas = selector.getHolidayContext(new Date('2025-12-25T17:00:00Z'));
     assert(christmas !== null, 'December 25 is detected as a holiday');
     assert(christmas.name === 'Christmas', `Holiday name is Christmas: ${christmas.name}`);
     console.log();
@@ -216,15 +236,20 @@ async function runTests() {
 
     // Test 11: Fallback selection works without database
     console.log('Test 11: Fallback Selection');
-    const fallback = service._fallbackSelection(new Date('2025-11-12'));
+    const fallback = service._fallbackSelection(new Date('2025-11-12T18:00:00Z'));
     assert(fallback.id >= 1 && fallback.id <= 1025, `Fallback ID in valid range: ${fallback.id}`);
     assert(fallback.source === 'fallback', 'Fallback source is correct');
-    // Same local day, midnight vs noon: must not flip at 01:00 in summer time
+    // One Chicago day, early morning vs afternoon: UTC instants, so the
+    // check means the same thing in any machine zone (CI is UTC).
     assertEquals(
-        service._fallbackSelection(new Date(2026, 5, 10, 0, 30)).id,
-        service._fallbackSelection(new Date(2026, 5, 10, 12, 0)).id,
-        'Fallback Pokemon is the same at 00:30 and 12:00 on one local day'
+        service._fallbackSelection(new Date('2026-06-10T05:30:00Z')).id,
+        service._fallbackSelection(new Date('2026-06-10T17:00:00Z')).id,
+        'Fallback Pokemon is the same at 00:30 and 12:00 Chicago on one day'
     );
+    // Ids from the code before spec 73, run in Chicago time.
+    assertEquals(service._fallbackSelection(new Date('2026-03-15T18:00:00Z')).id, 675, 'Fallback id, 2026-03-15');
+    assertEquals(service._fallbackSelection(new Date('2026-06-10T18:00:00Z')).id, 762, 'Fallback id, 2026-06-10');
+    assertEquals(service._fallbackSelection(new Date('2026-12-31T18:00:00Z')).id, 966, 'Fallback id, 2026-12-31');
     console.log();
 
     // Test 12: History stats
@@ -272,16 +297,13 @@ async function runTests() {
         const pick = (y, m, d, h, min) => {
             const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pokemon-seed-test-'));
             seedRoots.push(root);
-            // The holiday lookup uses the selector's time zone while the seed uses the
-            // machine's. Give the selector the machine's zone so both see the same
-            // calendar day on any machine (CI is UTC), keeping this test about the seed.
             const sel = new PokemonSelector({
                 historyFile: path.join(root, 'history.json'),
-                timezone: Intl.DateTimeFormat().resolvedOptions().timeZone
+                timezone: 'America/Chicago'
             });
             const log = console.log;
             console.log = () => {};
-            try { return sel.selectPokemon({ date: new Date(y, m, d, h, min) }); } finally { console.log = log; }
+            try { return sel.selectPokemon({ date: chicago(y, m, d, h, min) }); } finally { console.log = log; }
         };
         try {
             const sameDay = (label, y, m, d, times) => {
@@ -294,6 +316,21 @@ async function runTests() {
             sameDay('2026-11-01 (fall back)', 2026, 10, 1, [[0, 30], [12, 0]]);
             sameDay('2026-12-31', 2026, 11, 31, [[0, 30], [12, 0]]);
             sameDay('2027-01-01', 2027, 0, 1, [[0, 30], [12, 0]]);
+
+            // The pick depends on the Chicago date only: every day of June 2026,
+            // noon and 10 PM Chicago give one id (the old seed used the machine's
+            // zone, so in UTC the evening hit the next day's seed).
+            const mismatched = [];
+            for (let day = 1; day <= 30; day++) {
+                if (pick(2026, 5, day, 12, 0).id !== pick(2026, 5, day, 22, 0).id) mismatched.push(day);
+            }
+            assertEquals(mismatched.join(','), '', 'June 2026: noon and 10 PM Chicago pick the same id on every day');
+            assertEquals(pick(2026, 11, 31, 23, 30).id, pick(2026, 11, 31, 12, 0).id, 'Dec 31: 11:30 PM and noon Chicago pick the same id');
+
+            // Ids from the code before spec 73, run in Chicago time.
+            assertEquals(pick(2026, 2, 15, 12, 0).id, 162, 'Chicago pick, 2026-03-15');
+            assertEquals(pick(2026, 5, 10, 12, 0).id, 886, 'Chicago pick, 2026-06-10');
+            assertEquals(pick(2026, 11, 31, 12, 0).id, 385, 'Chicago pick, 2026-12-31');
 
             const a = pick(2026, 5, 10, 12, 0);
             const b = pick(2026, 5, 11, 12, 0);

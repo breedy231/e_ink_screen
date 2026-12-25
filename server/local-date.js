@@ -13,17 +13,26 @@ function localDateIso(date = new Date(), timeZone) {
 }
 
 /**
- * 1-based day of the year of `date`'s local calendar fields.
+ * 1-based day of the year of `date`.
+ *
+ * With `timeZone`, the calendar date is the one seen in that zone; without,
+ * the machine's local calendar fields.
  *
  * Subtracting two local-midnight Dates is an hour short while daylight saving
  * time is on, so the number would be one too small from 00:00 to 00:59.
  * Using the calendar fields through Date.UTC removes the zone from the math.
  */
-function dayOfYear(date = new Date()) {
-    const y = date.getFullYear();
-    return Math.round(
-        (Date.UTC(y, date.getMonth(), date.getDate()) - Date.UTC(y, 0, 0)) / 86400000
-    );
+function dayOfYear(date = new Date(), timeZone) {
+    let y, m, d;
+    if (timeZone) {
+        [y, m, d] = localDateIso(date, timeZone).split('-').map(Number);
+        m -= 1;
+    } else {
+        y = date.getFullYear();
+        m = date.getMonth();
+        d = date.getDate();
+    }
+    return Math.round((Date.UTC(y, m, d) - Date.UTC(y, 0, 0)) / 86400000);
 }
 
 module.exports = { localDateIso, dayOfYear };

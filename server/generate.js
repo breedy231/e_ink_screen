@@ -199,10 +199,16 @@ async function generateDashboard(layoutName, opts = {}) {
 
 /**
  * Run the Python e-ink optimizer (grayscale + autocontrast) over a PNG
- * buffer. Resolves with the original buffer if optimization fails —
- * a slightly-less-crisp dashboard beats no dashboard.
+ * buffer. Resolves with the original buffer if optimization fails or takes
+ * longer than `timeoutMs` — a slightly-less-crisp dashboard beats no
+ * dashboard, and the Kindle's fetch has no timeout of its own.
+ *
+ * options: { timeoutMs = 30000, pythonBin = config.PYTHON_BIN }
  */
-function optimizeForEink(imageBuffer, log = console.log) {
+function optimizeForEink(imageBuffer, log = console.log, options = {}) {
+    const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 30000;
+    const pythonBin = options.pythonBin || config.PYTHON_BIN;
+
     return new Promise((resolve) => {
         const tempDir = path.join(__dirname, '..', 'temp');
         if (!fs.existsSync(tempDir)) {
@@ -220,37 +226,64 @@ function optimizeForEink(imageBuffer, log = console.log) {
             } catch (e) { /* best effort */ }
         };
 
+        // Whichever of close / error / timeout comes first wins; later ones do nothing.
+        let settled = false;
+        let timer = null;
+        const settle = (value) => {
+            if (settled) return false;
+            settled = true;
+            clearTimeout(timer);
+            cleanup();
+            resolve(value);
+            return true;
+        };
+
         try {
             fs.writeFileSync(tempInput, imageBuffer);
 
             const pythonScript = path.join(__dirname, 'optimize-for-eink.py');
-            const python = spawn(config.PYTHON_BIN, [pythonScript, tempInput, '-o', tempOutput]);
+            const python = spawn(pythonBin, [pythonScript, tempInput, '-o', tempOutput]);
 
             let stderr = '';
             python.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
 
+            timer = setTimeout(() => {
+                python.kill('SIGKILL');
+                if (settle(imageBuffer)) {
+                    log(`E-ink optimization timed out after ${timeoutMs}ms, using original image`, 'WARN');
+                }
+            }, timeoutMs);
+
             python.on('close', (code) => {
+                if (settled) {
+                    // Killed or errored earlier: the process has now really exited,
+                    // so remove anything it wrote in the meantime.
+                    cleanup();
+                    return;
+                }
                 if (code === 0 && fs.existsSync(tempOutput)) {
-                    const optimizedBuffer = fs.readFileSync(tempOutput);
-                    cleanup();
-                    resolve(optimizedBuffer);
-                } else {
-                    cleanup();
+                    let optimized = null;
+                    try {
+                        optimized = fs.readFileSync(tempOutput);
+                    } catch (error) {
+                        log(`E-ink optimization read error: ${error.message}`, 'ERROR');
+                    }
+                    settle(optimized || imageBuffer);
+                } else if (settle(imageBuffer)) {
                     log(`E-ink optimization failed (code ${code}), using original image`, 'WARN');
                     if (stderr) log(`Python error: ${stderr}`, 'DEBUG');
-                    resolve(imageBuffer);
                 }
             });
 
             python.on('error', (error) => {
-                cleanup();
-                log(`Python spawn error (${config.PYTHON_BIN}): ${error.message}`, 'ERROR');
-                resolve(imageBuffer);
+                if (settle(imageBuffer)) {
+                    log(`Python spawn error (${pythonBin}): ${error.message}`, 'ERROR');
+                }
             });
         } catch (error) {
-            cleanup();
-            log(`E-ink optimization error: ${error.message}`, 'ERROR');
-            resolve(imageBuffer);
+            if (settle(imageBuffer)) {
+                log(`E-ink optimization error: ${error.message}`, 'ERROR');
+            }
         }
     });
 }

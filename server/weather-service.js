@@ -193,13 +193,19 @@ class WeatherService {
      * Throw unless a parsed reply is usable weather: an object with a `current`
      * object. Open-Meteo reports bad parameters as a 200 reply such as
      * {"error":true,"reason":"..."}; without this check that body would be
-     * cached over good data. A missing `daily` or a missing field inside
-     * `current` is fine (the formatter shows placeholders for them).
+     * cached over good data. `current` must also carry a usable temperature
+     * (a number or numeric string; 0 and negatives count): a reply without
+     * it is a failed fetch, so it cannot replace a good cache with "N/A".
+     * A missing `daily` or a missing humidity, wind or weather code is fine
+     * (the formatter shows placeholders for them).
      */
     checkWeatherBody(body) {
         const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
         if (!isObject(body) || !isObject(body.current)) {
             throw new Error('Weather API returned no current block');
+        }
+        if (finiteOrNull(body.current.temperature_2m) === null) {
+            throw new Error('Weather API returned no current temperature');
         }
     }
 

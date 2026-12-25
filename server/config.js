@@ -145,6 +145,10 @@ module.exports = {
     // the Discord staleness alert fires. See trmnl-staleness-alert.js.
     TRMNL_STALENESS_THRESHOLD_MS: parseInt(process.env.TRMNL_STALENESS_THRESHOLD_MS, 10) || 30 * 60 * 1000,
 
+    // How long a data feed (weather, calendar, ...) must have been failing
+    // before the Discord feed alert fires. See feed-alert.js.
+    FEED_ALERT_AFTER_MS: parseInt(process.env.FEED_ALERT_AFTER_MS, 10) || 2 * 60 * 60 * 1000,
+
     // Python for e-ink optimization scripts
     PYTHON_BIN: resolvePythonBin()
 };

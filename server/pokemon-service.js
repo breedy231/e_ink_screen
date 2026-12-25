@@ -8,7 +8,7 @@ const util = require('util');
 const execPromise = util.promisify(exec);
 const PokemonSelector = require('./pokemon-selector');
 const config = require('./config');
-const { dayOfYear } = require('./local-date');
+const { dayOfYear, localDateIso } = require('./local-date');
 const { httpGet } = require('./http-get');
 
 const DEFAULT_SPRITE_BASE_URL = 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon';
@@ -82,8 +82,10 @@ class PokemonService {
      * Fallback: simple date-based selection (used if pokemon-data.json missing)
      */
     _fallbackSelection(date = new Date()) {
-        const year = date.getFullYear();
-        const seed = year * 1000 + dayOfYear(date);
+        // Same zone as the selector, so both pick from the same calendar day.
+        const timeZone = this.selector.timezone;
+        const year = Number(localDateIso(date, timeZone).slice(0, 4));
+        const seed = year * 1000 + dayOfYear(date, timeZone);
         const pokemonId = (seed % this.maxPokemonId) + 1;
 
         return {

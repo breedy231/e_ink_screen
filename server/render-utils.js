@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { dayOfYear } = require('./local-date');
 
 /**
  * Shared rendering helpers used across dashboard components.
@@ -87,17 +88,12 @@ function getDailyQuote(now = new Date(), quotesPath = path.join(__dirname, 'quot
     // Quote component never reads `.text` of undefined. Entries inside the
     // list that are unusable are skipped below for the same reason.
     if (!Array.isArray(quotes) || quotes.length === 0) return placeholderQuote();
-    // Calendar fields only: subtracting local-midnight Dates is an hour off
-    // between the March and November clock changes, so the quote would
-    // flip at 01:00 instead of midnight.
-    const dayOfYear = Math.round(
-        (Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.UTC(now.getFullYear(), 0, 0)) / 86400000
-    );
+    const dayNumber = dayOfYear(now);
     const usable = quotes.filter(
         (q) => q !== null && typeof q === 'object' && !Array.isArray(q) && typeof q.text === 'string' && q.text.trim() !== ''
     );
     if (usable.length === 0) return placeholderQuote();
-    const entry = usable[dayOfYear % usable.length];
+    const entry = usable[dayNumber % usable.length];
     return {
         ...entry,
         author: typeof entry.author === 'string' ? entry.author : '',

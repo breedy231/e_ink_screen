@@ -5,8 +5,9 @@ const { URL } = require('url');
 const config = require('./config');
 const { generateDashboard, optimizeForEink, createServices } = require('./generate');
 const { FeedHealth } = require('./feed-health');
+const { FeedAlertState, MIN_FAILURES, feedLabel } = require('./feed-alert');
 const { sendDiscordNotification } = require('./notify');
-const { DeviceAlertRegistry } = require('./device-alerts');
+const { DeviceAlertRegistry, DEFAULT_DEVICE_ID } = require('./device-alerts');
 const { TrmnlStalenessAlertState } = require('./trmnl-staleness-alert');
 
 /**
@@ -26,6 +27,18 @@ function batteryLevelFromQuery(raw) {
  * Thin HTTP layer: routing, caching, and battery notifications.
  * Dashboard generation lives in generate.js (shared with the CLI).
  */
+
+/** 125 -> '2h 5m', 45 -> '45m'. */
+function formatDuration(minutes) {
+    const m = Math.max(0, Math.round(minutes));
+    return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
+}
+
+// Feeds shown on /health, in this order. These are the names the services
+// report under (reporterFor / health.report in each *-service.js); a feed added
+// there must be added here too, or it will not show on /health.
+const HEALTH_FEEDS = ['weather', 'calendar', 'todoist', 'fitness', 'rss',
+    'transit-bus', 'transit-train', 'transit-alerts', 'horoscope'];
 
 class LocalDashboardServer {
     constructor(options = {}) {
@@ -57,7 +70,9 @@ class LocalDashboardServer {
 
         // Long-lived services so weather/calendar caches persist across requests
         // Tracks whether each data feed works (feed-health.js); later steps read it.
-        this.feedHealth = new FeedHealth();
+        // Each report also asks whether the feed has been broken long enough to alert (checkFeedAndNotify).
+        this.feedAlerts = new Map(); // feed name -> FeedAlertState, made on first use
+        this.feedHealth = new FeedHealth({ onReport: (name, entry) => this.checkFeedAndNotify(name, entry) });
         this.services = createServices({ mockData: false, cacheRoot: options.cacheRoot, health: this.feedHealth });
 
         // Pi->BYOS leg watchdog — the Kindle-side staleness alert can't see
@@ -119,6 +134,68 @@ class LocalDashboardServer {
             : 'Alert not delivered; not retrying (3 tries used, episode ended, or bedtime window closed)', 'WARN');
     }
 
+    /**
+     * Send one Discord embed. Success and failure are logged; on failure
+     * `onFailed()` (the alert state's sendFailed) says whether it will be tried
+     * again, and that is logged too. Never throws: sendDiscordNotification
+     * rejects instead.
+     */
+    sendAlert(embed, onFailed) {
+        return sendDiscordNotification(this.discordWebhookUrl, embed).then(() => {
+            this.log('Discord notification sent');
+        }).catch((err) => {
+            this.log(`Discord notification error: ${err.message}`, 'ERROR');
+            this.logRetry(onFailed());
+        });
+    }
+
+    /**
+     * Called each time a data feed reports (feed-health.js onReport), which is
+     * when we learn something: there is no timer. Sends one alert per outage
+     * once the feed has failed for FEED_ALERT_AFTER_MS and at least
+     * MIN_FAILURES times (feed-alert.js decides). Does nothing without a webhook.
+     */
+    checkFeedAndNotify(name, health) {
+        if (!this.discordWebhookUrl) return;
+
+        let state = this.feedAlerts.get(name);
+        if (!state) {
+            const minFailures = Object.prototype.hasOwnProperty.call(MIN_FAILURES, name) ? MIN_FAILURES[name] : undefined;
+            state = new FeedAlertState({ thresholdMs: config.FEED_ALERT_AFTER_MS, minFailures });
+            this.feedAlerts.set(name, state);
+        }
+
+        const decision = state.evaluate(health, Date.now());
+        if (!decision.notify) return;
+
+        const label = feedLabel(name);
+        const tries = health.failures === 1 ? '1 try' : `${health.failures} tries`;
+        const failingFor = formatDuration(decision.failingMinutes);
+        const description = Number.isFinite(health.lastOkAt)
+            ? `No good reply for **${failingFor}** (${tries}). The screen shows data from **${new Date(health.lastOkAt).toLocaleString('en-US', { timeZone: config.TIMEZONE })}**.`
+            : `No good reply for **${failingFor}** (${tries}). The server has had no good reply since it started, so the tile may show sample data.`;
+
+        this.log(`${label} feed failing for ${failingFor} (${tries}) — sending Discord notification`, 'WARN');
+
+        const embed = {
+            title: `${label} feed failing`,
+            description,
+            color: 0xE67E22, // orange, as for the stale screen
+            fields: [
+                { name: 'Last error', value: health.lastError || 'unknown error', inline: false },
+                { name: 'Time', value: new Date(Date.now()).toLocaleString('en-US', { timeZone: config.TIMEZONE }), inline: true }
+            ]
+        };
+        const onFailed = () => state.sendFailed(decision.sendId);
+        try {
+            this.sendAlert(embed, onFailed);
+        } catch (err) {
+            // A send that throws instead of rejecting: same as a failed send.
+            this.log(`Discord notification error: ${err && err.message}`, 'ERROR');
+            this.logRetry(onFailed());
+        }
+    }
+
     checkBatteryAndNotify(device, batteryLevel, chargingStatus) {
         if (!this.discordWebhookUrl) return;
         // Null when this device has no battery alerting — e.g. a screen on a
@@ -135,7 +212,7 @@ class LocalDashboardServer {
 
         this.log(`[${device.id}] Battery ${severity.toLowerCase()}: ${level}% — sending Discord notification`, 'WARN');
 
-        sendDiscordNotification(this.discordWebhookUrl, {
+        this.sendAlert({
             title: `${device.profile.label} Battery ${severity}`,
             description: `Battery at **${level}%**. ${critical ? 'Charge immediately!' : 'Time to charge soon.'}`,
             color,
@@ -145,12 +222,7 @@ class LocalDashboardServer {
                 { name: 'Severity', value: severity, inline: true },
                 { name: 'Time', value: new Date().toLocaleString('en-US', { timeZone: config.TIMEZONE }), inline: true }
             ]
-        }).then(() => {
-            this.log('Discord notification sent');
-        }).catch((err) => {
-            this.log(`Discord notification error: ${err.message}`, 'ERROR');
-            this.logRetry(device.battery.sendFailed(decision.sendId));
-        });
+        }, () => device.battery.sendFailed(decision.sendId));
     }
 
     checkBedtimeAndNotify(device, batteryLevel, chargingStatus) {
@@ -167,7 +239,7 @@ class LocalDashboardServer {
 
         this.log(`[${device.id}] Bedtime check: battery ${level}% below safe overnight level — sending Discord notification`, 'WARN');
 
-        sendDiscordNotification(this.discordWebhookUrl, {
+        this.sendAlert({
             title: `${device.profile.label} Needs Charging Tonight`,
             description: `Battery at **${level}%** going into the overnight window. It will likely die before morning — put it on the charger tonight.`,
             color: 0xE67E22, // orange
@@ -177,12 +249,7 @@ class LocalDashboardServer {
                 { name: 'Safe level', value: `${config.BEDTIME_SAFE_LEVEL}%`, inline: true },
                 { name: 'Time', value: new Date().toLocaleString('en-US', { timeZone: config.TIMEZONE }), inline: true }
             ]
-        }).then(() => {
-            this.log('Discord notification sent');
-        }).catch((err) => {
-            this.log(`Discord notification error: ${err.message}`, 'ERROR');
-            this.logRetry(device.bedtime.sendFailed(decision.sendId, Date.now()));
-        });
+        }, () => device.bedtime.sendFailed(decision.sendId, Date.now()));
     }
 
     /**
@@ -203,7 +270,7 @@ class LocalDashboardServer {
 
             this.log(`[${device.id}] Silent for ${decision.silentMinutes} min during active hours — sending Discord notification`, 'WARN');
 
-            sendDiscordNotification(this.discordWebhookUrl, {
+            this.sendAlert({
                 title: `${device.profile.label} Silent`,
                 description: `No fetch from **${device.profile.label}** in **${decision.silentMinutes} min** during active hours. It may be dead, crashed, or off WiFi.`,
                 color: 0xED4245,
@@ -212,41 +279,42 @@ class LocalDashboardServer {
                     { name: 'Silent for', value: `${decision.silentMinutes} min`, inline: true },
                     { name: 'Time', value: new Date().toLocaleString('en-US', { timeZone: config.TIMEZONE }), inline: true }
                 ]
-            }).then(() => {
-                this.log('Discord notification sent');
-            }).catch((err) => {
-                this.log(`Discord notification error: ${err.message}`, 'ERROR');
-                this.logRetry(device.staleness.sendFailed(decision.sendId));
-            });
+            }, () => device.staleness.sendFailed(decision.sendId));
         }
     }
 
     /**
-     * Cache key from the request URL, EXCLUDING per-request telemetry params.
-     * The Kindle appends ?battery=N&charging=N&t=... to every fetch; including
-     * them made every request a cache miss (and a fresh render + Python
-     * subprocess). Only params that change the rendered image belong here.
+     * Cache key: only what changes the picture, so junk query parameters
+     * cannot cost a render, a Python process and a cache entry each. The
+     * Kindle's ?battery=N&charging=N&t=... telemetry is not in it either.
      *
-     * `device` is deliberately NOT stripped: it identifies which screen is
-     * asking, and the two screens are meant to render different content. It
-     * costs one extra cache entry today (both devices currently resolve to the
-     * same layout) and is correct the moment they diverge.
+     * - layout: the resolved layout (layoutOverride, from resolveLayout()) if
+     *   given, else the ?layout= parameter. Pinning it to the resolved one
+     *   matters because TRMNL alternation picks the layout for a bare
+     *   `/dashboard`.
+     * - grid: only when exactly "true", which is all the renderer reads.
+     * - device: only a device with a profile that is not the default device.
+     *   The screens are meant to diverge, so a real second device keeps its
+     *   own entry; v0, `V0`, no param and any stranger share the bare one.
      *
-     * layoutOverride pins the key to the *resolved* layout (from
-     * resolveLayout()) rather than the raw query string — without this, a
-     * bare `/dashboard` maps to one cache entry regardless of which layout
-     * TRMNL alternation actually resolved to, and alternation would appear
-     * to do nothing once the first entry was cached.
+     * Everything else in the query is dropped. The path stays in the key.
      */
     getCacheKey(url, layoutOverride = null) {
         const parsedUrl = new URL(url, `http://${this.host}:${this.port}`);
-        const params = new URLSearchParams(parsedUrl.search);
-        params.delete('battery');
-        params.delete('charging');
-        params.delete('t');
-        if (layoutOverride) {
-            params.set('layout', layoutOverride);
+        const query = parsedUrl.searchParams;
+        const params = new URLSearchParams();
+
+        const layout = layoutOverride || query.get('layout');
+        if (layout) params.set('layout', layout);
+
+        if (query.get('grid') === 'true') params.set('grid', 'true');
+
+        const deviceId = this.deviceAlerts.resolveId(query.get('device'));
+        if (deviceId !== DEFAULT_DEVICE_ID
+            && Object.prototype.hasOwnProperty.call(this.deviceAlerts.profiles, deviceId)) {
+            params.set('device', deviceId);
         }
+
         params.sort();
         const search = params.toString();
         // Never serve an image across a quarter-hour boundary: the TRMNL
@@ -303,7 +371,7 @@ class LocalDashboardServer {
             ? `BYOS screen fetches have been failing — the Kindle is showing a screen last fetched **${decision.staleMinutes} min ago**. Check the BYOS container / Mac reachability (\`${config.TRMNL_BASE_URL}\`).`
             : `BYOS screen fetches have been failing for **${decision.staleMinutes} min** and there is no cached screen at all — the Kindle is on the fallback layout. Check the BYOS container / Mac reachability (\`${config.TRMNL_BASE_URL}\`).`;
 
-        sendDiscordNotification(this.discordWebhookUrl, {
+        this.sendAlert({
             title: 'Kindle Dashboard Screen Stale',
             description,
             color: 0xE67E22, // orange — screen still shows something, unlike device-silent red
@@ -312,12 +380,7 @@ class LocalDashboardServer {
                 { name: 'BYOS', value: String(config.TRMNL_BASE_URL), inline: true },
                 { name: 'Time', value: new Date().toLocaleString('en-US', { timeZone: config.TIMEZONE }), inline: true }
             ]
-        }).then(() => {
-            this.log('Discord notification sent');
-        }).catch((err) => {
-            this.log(`Discord notification error: ${err.message}`, 'ERROR');
-            this.logRetry(this.trmnlStaleness.sendFailed(decision.sendId));
-        });
+        }, () => this.trmnlStaleness.sendFailed(decision.sendId));
     }
 
     /**
@@ -469,6 +532,43 @@ class LocalDashboardServer {
         }
     }
 
+    /**
+     * The feeds block of /health: what feed-health.js has recorded, in a fixed
+     * order. Reads recorded facts only; it never fetches or calls a service.
+     * Horoscope is listed only once it has been reported (it is a spike).
+     */
+    feedsForHealth() {
+        const all = this.feedHealth.all();
+        const iso = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
+        const names = HEALTH_FEEDS.filter((name) => name !== 'horoscope' || name in all);
+        const feeds = {};
+        for (const name of names) {
+            const entry = all[name] || FeedHealth.blank();
+            feeds[name] = {
+                state: entry.state,
+                lastOkAt: iso(entry.lastOkAt),
+                failingSince: iso(entry.failingSince),
+                failures: entry.failures,
+                lastError: entry.lastError
+            };
+        }
+        return feeds;
+    }
+
+    /** The devices block of /health: monitored devices only, never ids typed in a URL. */
+    devicesForHealth() {
+        const devices = {};
+        for (const id of this.deviceAlerts.monitored) {
+            const staleness = this.deviceAlerts.get(id).staleness;
+            const last = staleness ? staleness.lastFetchAt : null;
+            devices[id] = {
+                monitored: true,
+                lastFetchAt: Number.isFinite(last) ? new Date(last).toISOString() : null
+            };
+        }
+        return devices;
+    }
+
     handleHealthCheck(req, res) {
         const trmnlMeta = this.services.trmnl.loadMeta();
         const status = {
@@ -486,7 +586,12 @@ class LocalDashboardServer {
                 mode: config.TRMNL_MODE,
                 configured: this.services.trmnl.isConfigured(),
                 lastScreenFetchedAt: trmnlMeta.fetchedAt ? new Date(trmnlMeta.fetchedAt).toISOString() : null
-            }
+            },
+            // Always HTTP 200 and status 'healthy' whatever the feeds do:
+            // kindle/fetch-dashboard.sh gives up on an error from /health, so
+            // a failing feed must not blank the wall.
+            feeds: this.feedsForHealth(),
+            devices: this.devicesForHealth()
         };
 
         res.writeHead(200, {
