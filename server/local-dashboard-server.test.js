@@ -383,8 +383,8 @@ async function main() {
         now = BASE + MIN;
         const s = makeServer();
         const key = s.getCacheKey('/dashboard?battery=5&charging=1&t=9&device=kitchen&b=1&a=2');
-        check(key.startsWith('/dashboard?a=2&b=1&device=kitchen#q'),
-            'battery/charging/t removed, device kept, params sorted', key);
+        check(key.startsWith('/dashboard?device=kitchen#q'),
+            'battery/charging/t and unrelated params removed, known device kept', key);
 
         const bare = s.getCacheKey('/dashboard');
         check(bare.startsWith('/dashboard#q'), 'bare path has no "?"', bare);
@@ -401,6 +401,84 @@ async function main() {
         const nextQuarter = s.getCacheKey('/dashboard');
         check(nextQuarter !== bare, 'crossing a quarter-hour boundary changes the key', nextQuarter);
         assertEquals(nextQuarter.split('#')[0], bare.split('#')[0], 'only the #q suffix differs');
+    }
+
+    console.log('\nTest 4b: getCacheKey keeps only what changes the picture');
+    {
+        now = BASE + MIN;
+        const s = makeServer();
+        const k = (u, o) => s.getCacheKey(u, o);
+        assertEquals(k('/dashboard?device=v0'), k('/dashboard'), '?device=v0 is the bare entry');
+        assertEquals(k('/dashboard?device=V0'), k('/dashboard'), '?device=V0 is the bare entry');
+        check(k('/dashboard?device=kitchen') !== k('/dashboard'), '?device=kitchen is its own entry');
+        assertEquals(k('/dashboard?device=Kitchen'), k('/dashboard?device=kitchen'), 'device case is folded');
+        assertEquals(k('/dashboard?device=stranger'), k('/dashboard'), 'an unknown device shares the bare entry');
+        assertEquals(k('/dashboard?device=../x%00&x=1'), k('/dashboard'), 'a malformed device shares it too');
+        assertEquals(k('/dashboard?grid=false'), k('/dashboard'), '?grid=false is the bare entry');
+        assertEquals(k('/dashboard?grid=1'), k('/dashboard'), '?grid=1 is the bare entry');
+        assertEquals(k('/dashboard?grid=TRUE'), k('/dashboard'), '?grid=TRUE is the bare entry (renderer needs exactly "true")');
+        check(k('/dashboard?grid=true') !== k('/dashboard'), '?grid=true is its own entry');
+        check(k('/dashboard?layout=debug') !== k('/dashboard?layout=night'), 'two layouts, two entries');
+        check(k('/dashboard?layout=debug').startsWith('/dashboard?layout=debug#q'), 'layout parameter kept without an override');
+        assertEquals(k('/dashboard?layout=debug', 'trmnl').split('#')[0], '/dashboard?layout=trmnl', 'override wins');
+        check(k('/dashboard.png') !== k('/dashboard'), 'the path stays in the key');
+        assertEquals(k('/dashboard?x=1&y=2&device=kitchen&grid=true').split('#')[0],
+            '/dashboard?device=kitchen&grid=true', 'sorted, junk dropped');
+    }
+
+    console.log('\nTest 6c: junk query parameters do not multiply renders, images or device entries');
+    {
+        now = BASE;
+        config.TRMNL_MODE = 'off';
+        const s = makeServer();
+        let calls = 0;
+        s.generateDashboardBuffer = async () => { calls++; return Buffer.from('png'); };
+        const devicesBefore = s.deviceAlerts.devices.size;
+        for (let i = 0; i < 200; i++) {
+            const res = await get(s, `/dashboard?x=${i}&device=a${i}`);
+            if (res.statusCode !== 200) { check(false, 'junk request answered 200', res.statusCode); break; }
+        }
+        assertEquals(calls, 1, '200 junk requests: 1 render');
+        assertEquals(s.imageCache.size, 1, '1 cached image');
+        assertEquals(s.deviceAlerts.devices.size, devicesBefore, 'device entries did not grow');
+        assertEquals(s.deviceAlerts.devices.size, 1, 'devices.size is 1');
+        check(s.getCacheKey('/dashboard?device=lab') === s.getCacheKey('/dashboard')
+            && makeServer({ monitoredDevices: ['v0', 'lab'] }).getCacheKey('/dashboard?device=lab')
+                === s.getCacheKey('/dashboard'),
+            'a device with no profile shares the bare entry even when monitored');
+
+        await get(s, '/dashboard?device=kitchen');
+        assertEquals(s.imageCache.size, 2, '?device=kitchen adds one entry');
+        await get(s, '/dashboard?device=V0');
+        assertEquals(s.imageCache.size, 2, '?device=V0 adds none');
+        await get(s, '/dashboard?grid=false');
+        assertEquals(s.imageCache.size, 2, '?grid=false adds none');
+        await get(s, '/dashboard?grid=true');
+        assertEquals(s.imageCache.size, 3, '?grid=true adds one');
+    }
+
+    console.log('\nTest 6d: a stranger\'s fetch raises no alert and does not vouch for the desk Kindle');
+    {
+        now = BASE;
+        config.TRMNL_MODE = 'off';
+        const s = new LocalDashboardServer({
+            services: createServices({ mockData: true }), port: 0,
+            cacheRoot: path.join(CACHE_ROOT, 'server'),
+        });
+        s.log = () => {};
+        s.discordWebhookUrl = 'https://example.invalid/hook';
+        const sent = [];
+        sentRecorder = sent;
+        s.generateDashboardBuffer = async () => Buffer.from('png');
+        const v0 = s.deviceAlerts.get('v0');
+        const lastBefore = v0.staleness.lastFetchAt;
+        now = BASE + MIN;
+        const res = await get(s, '/dashboard?device=stranger&battery=5&charging=0');
+        sentRecorder = null;
+        assertEquals(res.statusCode, 200, 'answers 200');
+        assertEquals(sent.length, 0, 'no alert was sent');
+        assertEquals(v0.staleness.lastFetchAt, lastBefore, 'v0 lastFetchAt unchanged');
+        now = BASE;
     }
 
     // ---- layout choice ----------------------------------------------------

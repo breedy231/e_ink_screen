@@ -79,6 +79,17 @@ class DeviceAlertRegistry {
         this.alertConfig = alertConfig;
         this.monitored = new Set(monitored);
         this.devices = new Map();
+        // One shared, inert entry for every id that is not a known device. Never
+        // stored in `devices`, so a URL with changing junk in `?device=` cannot
+        // grow the map. It has no state machines, so it cannot alert, and its id
+        // is not the default device's, so it can never vouch for the desk Kindle.
+        this.unknownEntry = Object.freeze({
+            id: 'unknown',
+            profile: Object.freeze(unknownProfile('unknown')),
+            battery: null,
+            staleness: null,
+            bedtime: null
+        });
 
         for (const id of this.monitored) {
             this.get(id);
@@ -101,10 +112,20 @@ class DeviceAlertRegistry {
         return VALID_DEVICE_ID.test(id) ? id : 'invalid';
     }
 
-    /** Get (creating if needed) the alert state bundle for a device id. */
+    /** True for a device with a profile, or one that is monitored. */
+    isKnown(deviceId) {
+        return Object.prototype.hasOwnProperty.call(this.profiles, deviceId) || this.monitored.has(deviceId);
+    }
+
+    /**
+     * Get (creating if needed) the alert state bundle for a device id. An id
+     * that is neither profiled nor monitored gets the shared inert entry
+     * (id `unknown`) and nothing is stored.
+     */
     get(deviceId) {
         const existing = this.devices.get(deviceId);
         if (existing) return existing;
+        if (!this.isKnown(deviceId)) return this.unknownEntry;
 
         const known = Object.prototype.hasOwnProperty.call(this.profiles, deviceId);
         const profile = known ? this.profiles[deviceId] : unknownProfile(deviceId);

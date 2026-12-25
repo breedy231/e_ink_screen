@@ -140,6 +140,38 @@ function runTests() {
         assertEquals(entry.staleness, null, 'and did not blow up on the missing state machine');
     }
 
+    console.log('\nTest 9: an unknown device id stores nothing and shares one inert entry');
+    {
+        const r = new DeviceAlertRegistry({ monitored: ['v0'], alertConfig: { staleThresholdMs: 45 * MIN } });
+        const before = r.devices.size;
+        const a = r.get('a1');
+        const b = r.get('a2');
+        const bad = r.get(r.resolveId('../etc/passwd'));
+        assert(a === b && b === bad, 'every unknown id gets the same entry');
+        assertEquals(a.id, 'unknown', 'its id is "unknown"');
+        assertEquals(r.devices.size, before, 'and the map did not grow');
+        assert(a.battery === null && a.staleness === null && a.bedtime === null, 'it holds no alert state');
+        assert(a.id !== DEFAULT_DEVICE_ID && a !== r.get('v0'), 'it is never the default device');
+        r.recordFetch('a3', central(15, 7, 30));
+        assertEquals(r.devices.size, before, 'recordFetch for an unknown id stores nothing either');
+        assertEquals(r.stalenessWatched().map((d) => d.id).join(','), 'v0', 'and is not watched');
+        for (let i = 0; i < 200; i++) r.get(`junk${i}`);
+        assertEquals(r.devices.size, before, '200 junk ids: still no growth');
+    }
+
+    console.log('\nTest 10: isKnown');
+    {
+        const r = new DeviceAlertRegistry({ monitored: ['v0', 'extra'], alertConfig: {} });
+        assertEquals(r.isKnown('v0'), true, 'a profile device is known');
+        assertEquals(r.isKnown('kitchen'), true, 'a profile device that is not monitored is known');
+        assertEquals(r.isKnown('extra'), true, 'a monitored id without a profile is known');
+        assertEquals(r.isKnown('stranger'), false, 'a stranger is not');
+        assertEquals(r.isKnown('unknown'), false, '"unknown" is not');
+        assertEquals(r.isKnown('constructor'), false, 'inherited object keys are not');
+        assertEquals(r.get('extra').id, 'extra', 'a monitored id without a profile still gets its own entry');
+        assertEquals(r.get('kitchen').id, 'kitchen', 'a profile device gets its own entry');
+    }
+
     console.log('\n═══════════════════════════════════════════');
     console.log(`\n  Passed: ${testsPassed}`);
     console.log(`  Failed: ${testsFailed}\n`);

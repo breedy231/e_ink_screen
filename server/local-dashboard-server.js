@@ -7,7 +7,7 @@ const { generateDashboard, optimizeForEink, createServices } = require('./genera
 const { FeedHealth } = require('./feed-health');
 const { FeedAlertState, MIN_FAILURES, feedLabel } = require('./feed-alert');
 const { sendDiscordNotification } = require('./notify');
-const { DeviceAlertRegistry } = require('./device-alerts');
+const { DeviceAlertRegistry, DEFAULT_DEVICE_ID } = require('./device-alerts');
 const { TrmnlStalenessAlertState } = require('./trmnl-staleness-alert');
 
 /**
@@ -284,31 +284,37 @@ class LocalDashboardServer {
     }
 
     /**
-     * Cache key from the request URL, EXCLUDING per-request telemetry params.
-     * The Kindle appends ?battery=N&charging=N&t=... to every fetch; including
-     * them made every request a cache miss (and a fresh render + Python
-     * subprocess). Only params that change the rendered image belong here.
+     * Cache key: only what changes the picture, so junk query parameters
+     * cannot cost a render, a Python process and a cache entry each. The
+     * Kindle's ?battery=N&charging=N&t=... telemetry is not in it either.
      *
-     * `device` is deliberately NOT stripped: it identifies which screen is
-     * asking, and the two screens are meant to render different content. It
-     * costs one extra cache entry today (both devices currently resolve to the
-     * same layout) and is correct the moment they diverge.
+     * - layout: the resolved layout (layoutOverride, from resolveLayout()) if
+     *   given, else the ?layout= parameter. Pinning it to the resolved one
+     *   matters because TRMNL alternation picks the layout for a bare
+     *   `/dashboard`.
+     * - grid: only when exactly "true", which is all the renderer reads.
+     * - device: only a device with a profile that is not the default device.
+     *   The screens are meant to diverge, so a real second device keeps its
+     *   own entry; v0, `V0`, no param and any stranger share the bare one.
      *
-     * layoutOverride pins the key to the *resolved* layout (from
-     * resolveLayout()) rather than the raw query string — without this, a
-     * bare `/dashboard` maps to one cache entry regardless of which layout
-     * TRMNL alternation actually resolved to, and alternation would appear
-     * to do nothing once the first entry was cached.
+     * Everything else in the query is dropped. The path stays in the key.
      */
     getCacheKey(url, layoutOverride = null) {
         const parsedUrl = new URL(url, `http://${this.host}:${this.port}`);
-        const params = new URLSearchParams(parsedUrl.search);
-        params.delete('battery');
-        params.delete('charging');
-        params.delete('t');
-        if (layoutOverride) {
-            params.set('layout', layoutOverride);
+        const query = parsedUrl.searchParams;
+        const params = new URLSearchParams();
+
+        const layout = layoutOverride || query.get('layout');
+        if (layout) params.set('layout', layout);
+
+        if (query.get('grid') === 'true') params.set('grid', 'true');
+
+        const deviceId = this.deviceAlerts.resolveId(query.get('device'));
+        if (deviceId !== DEFAULT_DEVICE_ID
+            && Object.prototype.hasOwnProperty.call(this.deviceAlerts.profiles, deviceId)) {
+            params.set('device', deviceId);
         }
+
         params.sort();
         const search = params.toString();
         // Never serve an image across a quarter-hour boundary: the TRMNL
