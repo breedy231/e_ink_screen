@@ -10,6 +10,9 @@
 
 set -e
 
+# md5 lives in /sbin, which scheduled jobs often leave out of PATH.
+export PATH="$PATH:/usr/sbin:/sbin"
+
 PI_HOST="pi"  # SSH alias from ~/.ssh/config
 PI_DIR="dashboard-server/server"
 LOCAL_DIR="server/"
@@ -70,7 +73,9 @@ else
     echo "package-lock.json changed, installing packages on the Pi (can take a while) ..."
     ssh "$PI_HOST" "rm -rf ~/$STAGE_DIR && mkdir -p ~/$STAGE_DIR"
     rsync -az "$PROJECT_ROOT/${LOCAL_DIR}package.json" "$PROJECT_ROOT/${LOCAL_DIR}package-lock.json" "$PI_HOST:~/$STAGE_DIR/"
-    if ! ssh "$PI_HOST" "cd ~/$STAGE_DIR && npm ci --omit=dev && echo $LOCAL_LOCK_HASH > $STAMP"; then
+    # canvas has no ready-made build for the Pi, so it is compiled there. Its SVG part needs a newer
+    # librsvg than Raspbian 11 has; the server draws no SVGs, so that part is left out.
+    if ! ssh "$PI_HOST" "cd ~/$STAGE_DIR && GYP_DEFINES=with_rsvg=false npm ci --omit=dev && echo $LOCAL_LOCK_HASH > $STAMP"; then
         echo "ERROR: package install failed. Nothing was deployed and the service was not restarted."
         echo "To deploy code only, with the Pi's current packages: ./deploy-to-pi.sh --skip-install"
         exit 1
@@ -109,6 +114,14 @@ if [ "$RESTART" = true ]; then
     STATUS=$(ssh "$PI_HOST" "sudo systemctl is-active kindle-dashboard" 2>/dev/null || echo "unknown")
     if [ "$STATUS" = "active" ]; then
         echo "Service status: active"
+        # "active" only means the process exists. Ask it for its health too.
+        if ssh "$PI_HOST" 'for i in $(seq 1 30); do curl -sf -m 5 -o /dev/null http://localhost:3000/health && exit 0; sleep 2; done; exit 1'; then
+            echo "Health check: OK"
+        else
+            echo "ERROR: the service runs but /health does not answer." >&2
+            echo "Check logs: ssh pi 'sudo journalctl -u kindle-dashboard -n 20'" >&2
+            exit 1
+        fi
         # Check Discord webhook configuration
         DISCORD_SET=$(ssh "$PI_HOST" "grep -q DISCORD_WEBHOOK_URL ~/dashboard-server/.env 2>/dev/null && echo yes || echo no")
         if [ "$DISCORD_SET" = "yes" ]; then
