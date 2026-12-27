@@ -50,3 +50,22 @@ dead token shows old or sample data with no sign of it.
 Independent of each other and of the projects: 70 optimizer deadline, 71
 weather without a temperature, 72 junk query parameters, 73 one time zone for
 the daily Pokemon, 74 every test file is run.
+
+## Batch of 2026-12-27 (75-84): a bad deploy or a blank wall is not quiet
+
+From 23 to 26 December night deploys failed and the Pi ran old code. This set
+makes that kind of thing show up. It does not change `deploy-to-pi.sh` (see
+`draft-deploy-rollback-and-tests.md`).
+
+| step | what | needs |
+| :- | :- | :- |
+| 75 | a test starts the real server and fetches a picture | - |
+| 76 | a test fails on a require or native package the Pi cannot take | - |
+| 77 | fingerprint of the server code | - |
+| 78 | `/health` shows it | 77 |
+| 79 | `check-deploy.js`: does the Pi run this code? | 78 |
+| 80 | `/health` shows failed renders | - |
+| 81 | `/health` shows a broken optimizer | 80 |
+| 82 | Discord message when the server cannot draw | 80 |
+| 83 | a stranger's battery number is not drawn | - |
+| 84 | error texts hide key-like values | - |
