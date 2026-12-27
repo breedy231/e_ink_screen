@@ -17,7 +17,8 @@ cannot tell. Python's error text goes to a DEBUG line only.
 ## Scope
 
 - In: `server/generate.js`: new option `onResult({ ok, reason })`, called
-  exactly once per call. `reason` is a short text: `timed out`, `exit code 1:
+  exactly once per call, when the promise settles (a later `close` after a
+  timeout or spawn error adds no second one). `reason` is a short text: `timed out`, `exit code 1:
   <last non-empty stderr line>`, `spawn error: <code>`, or the write or read
   error message. A throw from `onResult` is caught and never stops the render.
 - In: `generateDashboardBuffer` in `local-dashboard-server.js` passes it and
@@ -34,7 +35,7 @@ Use the fake "python" scripts already in `generate.test.js`.
 | :- | :- |
 | works | `ok: true` once |
 | `echo "ModuleNotFoundError: No module named 'PIL'" >&2; exit 1` | `ok: false`, reason has `No module named` |
-| sleeps, `timeoutMs: 200` | `ok: false`, `timed out`, once |
+| `exec sleep 30`, `timeoutMs: 200` | `ok: false`, `timed out`, once |
 | missing program | `ok: false`, once |
 | exits 0, writes nothing | `ok: false` |
 | `onResult` throws | the promise still resolves with the buffer |

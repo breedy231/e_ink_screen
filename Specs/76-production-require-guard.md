@@ -27,7 +27,7 @@ with `hasInstallScript` is `node_modules/canvas`. Nothing enforces either.
 Runtime files are `server/*.js` except `*.test.js` and `eslint.config.js`.
 Find `require('...')` and `require("...")` with a literal string.
 
-1. A bare name is in `module.builtinModules` (with or without `node:`), or its
+1. `module.isBuiltin(name)` is true (it knows `node:` names), or its
    package name (`a` of `a/b`, `@s/a` of `@s/a/b`) is in `dependencies`.
 2. A relative path resolves to a file that exists, **with the same letter
    case** (the Mac ignores case, the Pi does not). Compare each path part with

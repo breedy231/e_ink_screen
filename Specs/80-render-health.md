@@ -18,11 +18,15 @@ still counts for the "Kindle silent" alert, because
 - In: `server/local-dashboard-server.js` and its test.
   - `this.renderHealth = new FeedHealth()`: a second tracker, **not**
     `this.feedHealth` (that one raises "feed failing" alerts).
-  - After a fresh render: `report('render', { outcome: 'ok' })`. When the
-    render or layout choice throws: `report('render', { outcome: 'failed',
+  - After a fresh render: `report('render', { outcome: 'ok' })`. When
+    `generateDashboardBuffer` or `resolveLayout` throws (not a later error, such
+    as writing the answer): `report('render', { outcome: 'failed',
     error })`. A cached answer reports nothing.
-  - A request whose `?layout=` is not in `getAvailableLayouts()` reports
-    nothing (a mistyped address is not a broken server).
+  - A request with a non-empty `?layout=` reports nothing, good or bad. The
+    Kindle's 15-minute fetch never sends one. A layout opened by hand must not
+    look like a broken wall, and a good one must not hide a broken wall. The
+    once-a-night `?layout=night` is left out too; the Kindle has its own
+    fallback for it.
   - `/health` gets `render: { state, lastOkAt, failingSince, failures,
     lastError }`, times as ISO strings, as `feedsForHealth` does.
   - `status` stays `healthy`, HTTP stays 200.
@@ -36,8 +40,9 @@ still counts for the "Kindle silent" alert, because
 | one good render | `ok`, `lastOkAt` is the fake now |
 | three failed renders | `failing`, `failures` 3, `failingSince` the first |
 | then a good one | `ok`, `failures` 0, `lastError` null |
-| cached answer after a failure elsewhere | record unchanged |
+| good bare render, failed `?device=kitchen`, then the cached bare answer | still `failing`, `failures` 1 |
 | `?layout=nope` and `?layout=../x` | 500 as today, record unchanged |
+| failed bare renders, then a good `?layout=debug` | still `failing` |
 | the error text holds a URL | not in `/health` |
 
 ## Done when

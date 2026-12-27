@@ -20,8 +20,8 @@ One look at `/health` says whether a deploy arrived and the server restarted.
 - Out: recomputing per request (a process that was not restarted must keep
   showing its old id), alerts.
 - Add a short "Which code is running?" part to `PI_PRODUCTION_GUIDE.md`:
-  compare `code.id` in `/health` with `node server/code-id.js` on a checkout of
-  `main`.
+  compare `code.id` in `/health` with `node server/code-id.js` on a clean,
+  up-to-date checkout of `main`.
 
 ## Behavior to test
 

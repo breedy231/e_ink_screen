@@ -13,7 +13,8 @@ made strangers share the bare cache entry, and the battery is not in the key.
 
 - In: `handleDashboardRequest` in `server/local-dashboard-server.js`.
   - `deviceStats` is built only when the resolved id is `DEFAULT_DEVICE_ID` or
-    has a profile (`deviceAlerts.profiles`), the same ids the cache key knows.
+    has a profile (`deviceAlerts.profiles`, checked with `hasOwnProperty` as `getCacheKey`
+    does: `constructor` is a valid device id), the same ids the cache key knows.
   - A cache entry remembers whether it was drawn with `deviceStats`. A request
     that has `deviceStats` does not use an entry drawn without; it renders and
     replaces it. A request without `deviceStats` may use any entry.
@@ -23,7 +24,7 @@ made strangers share the bare cache entry, and the battery is not in the key.
 
 | case | wanted |
 | :- | :- |
-| `?device=stranger&battery=3`, render stubbed | renderer gets `null` |
+| `?device=stranger&battery=3`, render stubbed (also `?device=constructor`) | renderer gets `null` |
 | then `?battery=90` | a second render, with level 90 |
 | then `?device=stranger` and no-battery calls | cached, no render |
 | `?battery=50` then `?battery=49` | one render, as today (Test 6) |

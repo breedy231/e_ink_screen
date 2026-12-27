@@ -21,23 +21,27 @@ except `node_modules`, `node_modules.prev`, `cache` and `*.log`.
   12 hex characters of a SHA-256, `files` the number of files hashed.
 - Hashed: top-level `*.js` (not `*.test.js`, not `eslint.config.js`),
   top-level `*.py` (not `test_*`), top-level `*.json`, and every file under
-  `layouts/` and `fixtures/`. Skip names that start with a dot.
+  `layouts/` and `fixtures/`, at any depth. Regular files only.
+- Skip, at every level, names that start with a dot and what the deploy does
+  not copy: `node_modules`, `node_modules.prev`, `cache`, `*.log`. Otherwise
+  the Mac and the Pi never match.
 - Feed the hash, for each file in sorted relative-path order (`/`
   separators, plain code-point sort, no `localeCompare`): path, a zero byte,
   content length, a zero byte, content.
-- A file or folder that cannot be read gives `{ id: null, files: 0 }`. Never
+- A file or folder that cannot be read (also a missing `layouts/` or
+  `fixtures/`) gives `{ id: null, files: 0 }`. Never
   throws.
 - Run as a script (`node code-id.js`), it prints the id.
 - Out: `/health` (spec 78), git commit names, hashing `node_modules`.
 
-## Behavior to test (temp folders)
+## Behavior to test (temp folders, each with `layouts/` and `fixtures/`)
 
 | case | wanted |
 | :- | :- |
 | same files in two folders | same id |
 | one byte changed in a `.js`, a layout, or a fixture | new id |
 | a file renamed | new id |
-| added: `a.test.js`, `test_a.py`, `.env`, `x.log`, `node_modules/y.js`, `cache/z.json` | same id |
+| added: `a.test.js`, `test_a.py`, `.env`, `x.log`, `node_modules/y.js`, `cache/z.json`, `fixtures/x.log`, `fixtures/.DS_Store`, `fixtures/cache/z.json` | same id |
 | folder that does not exist | `{ id: null, files: 0 }` |
 | the real folder | 12 hex characters, `files` above 20 |
 

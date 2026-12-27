@@ -25,18 +25,25 @@ hand).
 - A fake BYOS `http` server in the test on `127.0.0.1:0`. `/api/display`
   answers `{"image_url":"/screen.png"}`; `/screen.png` answers a small fixed
   PNG (a base64 constant in the test).
-- Get a free port: listen on 0, read the port, close.
-- Spawn `process.execPath -e` with a one-line script: require
-  `./local-dashboard-server`, construct it with `port`, `host: '127.0.0.1'`
-  and `cacheRoot` (a folder from `os.tmpdir()`), call `start()`.
-  Spawn it with `cwd` set to `server/`.
+- Spawn `process.execPath -e` with a short script, `cwd` set to `server/`:
+  require `./local-dashboard-server`, construct it with `host: '127.0.0.1'`
+  and `cacheRoot` (a new folder in `os.tmpdir()`), set `server.port = 0` (the
+  option cannot be 0: `options.port ||` falls back to 3000), call `start()`,
+  and on `listening` of the returned server print
+  `TEST_PORT=<address().port>`. The test reads the port from the output. Never
+  use a fixed port, and do not pick a "free" one first (another program can
+  take it).
+- The script also ends the child when its stdin closes
+  (`process.stdin.resume()` and `process.exit()` on `end`), with stdin a pipe,
+  so no server stays behind if the test itself is killed.
 - The child's `env` is only `PATH`, `TRMNL_MODE=only`, `TRMNL_BASE_URL`,
-  `TRMNL_DEVICE_MAC=AA`, `TRMNL_API_KEY=test`,
+  `TRMNL_DEVICE_MAC=AA`, `TRMNL_API_KEY=test`, `DEFAULT_LAYOUT=trmnl` (the
+  normal default asks the real weather service when BYOS fails) and
   `PYTHON_BIN=/nonexistent`. Do not pass `process.env` on.
-- Poll `/health` until it answers, at most 15 s. If the child exits first,
-  fail and print its output.
+- Wait at most 15 s for the port. If the child exits first, fail and print its
+  output.
 - Always kill the child (`SIGKILL`), close the fake BYOS and remove the folder,
-  also on failure. Cap every request at 10 s.
+  also on failure. Cap every request at 10 s and the whole test at 60 s.
 
 ## Behavior to test
 
