@@ -878,6 +878,28 @@ async function main() {
         assertEquals(r.lastOkAt, new Date(BASE + 75 * MIN).toISOString(), 'recovered: lastOkAt is the fake now');
     }
 
+    console.log('\nTest 11c2: /health shows whether the e-ink optimizer works (spec 81)');
+    {
+        now = BASE;
+        config.TRMNL_MODE = 'off';
+        const s = makeServer();
+        const optimizerOf = async () => JSON.parse(text(await get(s, '/health'))).optimizer;
+        let o = await optimizerOf();
+        assertEquals(o.state, 'unknown', 'new server: optimizer unknown');
+        assertEquals(o.failures, 0, 'new server: failures 0');
+        s.renderHealth.report('optimizer', { outcome: 'failed', error: "exit code 1: ModuleNotFoundError: No module named 'PIL'" });
+        o = await optimizerOf();
+        assertEquals(o.state, 'failing', 'after a failed call: failing');
+        assertEquals(o.failures, 1, 'after a failed call: failures 1');
+        check(o.lastError.includes('No module named'), 'lastError shows why');
+        assertEquals(JSON.parse(text(await get(s, '/health'))).render.state, 'unknown', 'render block is not touched');
+        s.renderHealth.report('optimizer', { outcome: 'ok' });
+        o = await optimizerOf();
+        assertEquals(o.state, 'ok', 'after a good call: ok');
+        assertEquals(o.lastError, null, 'after a good call: lastError null');
+        assertEquals(o.lastOkAt, new Date(BASE).toISOString(), 'lastOkAt is the fake now');
+    }
+
     console.log('\nTest 11d: a cached answer reports nothing; a failed ?device= render counts (spec 80)');
     {
         now = BASE;

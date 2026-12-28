@@ -473,7 +473,11 @@ class LocalDashboardServer {
         });
 
         this.log(`Dashboard generated: ${imageBuffer.length} bytes, applying e-ink optimization...`);
-        const optimizedBuffer = await optimizeForEink(imageBuffer, (msg, level = 'INFO') => this.log(msg, level));
+        // Unlike `render`, this is reported for every layout: whether Python and
+        // Pillow work does not depend on which layout was asked for.
+        const optimizedBuffer = await optimizeForEink(imageBuffer, (msg, level = 'INFO') => this.log(msg, level), {
+            onResult: ({ ok, reason }) => this.renderHealth.report('optimizer', ok ? { outcome: 'ok' } : { outcome: 'failed', error: reason })
+        });
         this.log(`E-ink optimization complete: ${optimizedBuffer.length} bytes`);
         return optimizedBuffer;
     }
@@ -599,7 +603,16 @@ class LocalDashboardServer {
      * that the Kindle got the TRMNL screen (the fallback layout renders fine).
      */
     renderForHealth() {
-        const entry = this.renderHealth.get('render');
+        return this.healthEntry('render');
+    }
+
+    /** The optimizer block of /health: did the Pillow pass work, or is the wall unoptimized? */
+    optimizerForHealth() {
+        return this.healthEntry('optimizer');
+    }
+
+    healthEntry(name) {
+        const entry = this.renderHealth.get(name);
         return {
             state: entry.state,
             lastOkAt: iso(entry.lastOkAt),
@@ -647,6 +660,7 @@ class LocalDashboardServer {
             // a failing feed must not blank the wall.
             feeds: this.feedsForHealth(),
             render: this.renderForHealth(),
+            optimizer: this.optimizerForHealth(),
             devices: this.devicesForHealth()
         };
 

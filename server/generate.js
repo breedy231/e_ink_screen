@@ -197,17 +197,36 @@ async function generateDashboard(layoutName, opts = {}) {
     return { canvas, layoutConfig, data };
 }
 
+/** Why the optimizer did not give us a picture: exit code plus Python's last stderr line. */
+function failureReason(code, signal, stderr) {
+    // Exit 0 only reaches here when the output file was never written.
+    if (code === 0) return 'no output file';
+    const lines = String(stderr).split('\n').map(l => l.trim()).filter(Boolean);
+    const last = lines.length ? lines[lines.length - 1] : '';
+    const head = code === null ? `killed by ${signal || 'a signal'}` : `exit code ${code}`;
+    return last ? `${head}: ${last}` : head;
+}
+
 /**
  * Run the Python e-ink optimizer (grayscale + autocontrast) over a PNG
  * buffer. Resolves with the original buffer if optimization fails or takes
  * longer than `timeoutMs` — a slightly-less-crisp dashboard beats no
  * dashboard, and the Kindle's fetch has no timeout of its own.
  *
- * options: { timeoutMs = 30000, pythonBin = config.PYTHON_BIN }
+ * options: { timeoutMs = 30000, pythonBin = config.PYTHON_BIN, onResult }
+ *
+ * `onResult({ ok, reason })` is called exactly once per call, when the promise
+ * settles, so a caller (the /health `optimizer` block) can tell a real
+ * optimization from a fallback. `reason` is only set when `ok` is false:
+ * `timed out`, `exit code N: <last stderr line>`, `spawn error: <code>`,
+ * `no output file`, `empty output file`, or the error message when
+ * writing the input or reading the output fails. A throw from `onResult`
+ * is caught: it never stops the render.
  */
 function optimizeForEink(imageBuffer, log = console.log, options = {}) {
     const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 30000;
     const pythonBin = options.pythonBin || config.PYTHON_BIN;
+    const onResult = typeof options.onResult === 'function' ? options.onResult : null;
 
     return new Promise((resolve) => {
         const tempDir = path.join(__dirname, '..', 'temp');
@@ -229,12 +248,19 @@ function optimizeForEink(imageBuffer, log = console.log, options = {}) {
         // Whichever of close / error / timeout comes first wins; later ones do nothing.
         let settled = false;
         let timer = null;
-        const settle = (value) => {
+        const settle = (value, result) => {
             if (settled) return false;
             settled = true;
             clearTimeout(timer);
             cleanup();
             resolve(value);
+            if (onResult) {
+                try {
+                    onResult(result);
+                } catch (error) {
+                    log(`E-ink optimization result callback threw: ${error.message}`, 'WARN');
+                }
+            }
             return true;
         };
 
@@ -249,12 +275,12 @@ function optimizeForEink(imageBuffer, log = console.log, options = {}) {
 
             timer = setTimeout(() => {
                 python.kill('SIGKILL');
-                if (settle(imageBuffer)) {
+                if (settle(imageBuffer, { ok: false, reason: 'timed out' })) {
                     log(`E-ink optimization timed out after ${timeoutMs}ms, using original image`, 'WARN');
                 }
             }, timeoutMs);
 
-            python.on('close', (code) => {
+            python.on('close', (code, signal) => {
                 if (settled) {
                     // Killed or errored earlier: the process has now really exited,
                     // so remove anything it wrote in the meantime.
@@ -263,25 +289,35 @@ function optimizeForEink(imageBuffer, log = console.log, options = {}) {
                 }
                 if (code === 0 && fs.existsSync(tempOutput)) {
                     let optimized = null;
+                    let readError = null;
                     try {
                         optimized = fs.readFileSync(tempOutput);
                     } catch (error) {
+                        readError = error;
                         log(`E-ink optimization read error: ${error.message}`, 'ERROR');
                     }
-                    settle(optimized || imageBuffer);
-                } else if (settle(imageBuffer)) {
+                    if (optimized && optimized.length > 0) {
+                        settle(optimized, { ok: true });
+                    } else if (optimized) {
+                        // Unchanged behavior: the empty buffer is still what goes out
+                        // (see NIGHT_TODOS.md). Health must not call that a success.
+                        settle(optimized, { ok: false, reason: 'empty output file' });
+                    } else {
+                        settle(imageBuffer, { ok: false, reason: readError.message });
+                    }
+                } else if (settle(imageBuffer, { ok: false, reason: failureReason(code, signal, stderr) })) {
                     log(`E-ink optimization failed (code ${code}), using original image`, 'WARN');
                     if (stderr) log(`Python error: ${stderr}`, 'DEBUG');
                 }
             });
 
             python.on('error', (error) => {
-                if (settle(imageBuffer)) {
+                if (settle(imageBuffer, { ok: false, reason: `spawn error: ${error.code || error.message}` })) {
                     log(`Python spawn error (${pythonBin}): ${error.message}`, 'ERROR');
                 }
             });
         } catch (error) {
-            if (settle(imageBuffer)) {
+            if (settle(imageBuffer, { ok: false, reason: error.message })) {
                 log(`E-ink optimization error: ${error.message}`, 'ERROR');
             }
         }
