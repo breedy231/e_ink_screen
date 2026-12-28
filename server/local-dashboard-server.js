@@ -41,6 +41,9 @@ function formatDuration(minutes) {
 const HEALTH_FEEDS = ['weather', 'calendar', 'todoist', 'fitness', 'rss',
     'transit-bus', 'transit-train', 'transit-alerts', 'horoscope'];
 
+// ms since the epoch as an ISO string, or null when there is no time.
+const iso = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
+
 class LocalDashboardServer {
     constructor(options = {}) {
         this.port = options.port || config.PORT;
@@ -82,6 +85,10 @@ class LocalDashboardServer {
         this.feedAlerts = new Map(); // feed name -> FeedAlertState, made on first use
         this.feedHealth = new FeedHealth({ onReport: (name, entry) => this.checkFeedAndNotify(name, entry) });
         this.services = createServices({ mockData: false, cacheRoot: options.cacheRoot, health: this.feedHealth });
+        // Whether /dashboard can draw a picture at all. A second tracker, not
+        // this.feedHealth: that one raises "feed failing" alerts, this one is
+        // only shown on /health (alerts come in a later step).
+        this.renderHealth = new FeedHealth();
 
         // Pi->BYOS leg watchdog — the Kindle-side staleness alert can't see
         // this failure mode (the Kindle keeps polling happily while the Pi
@@ -471,9 +478,27 @@ class LocalDashboardServer {
         return optimizedBuffer;
     }
 
+    /**
+     * Record one fresh render on /health's `render` block. A request with a
+     * non-empty ?layout= reports nothing, good or bad: the Kindle's 15-minute
+     * fetch never sends one (the once-a-night ?layout=night has its own
+     * fallback on the Kindle), so a layout opened by hand must not look like a
+     * broken wall, and a good one must not hide a broken wall.
+     */
+    reportRender(parsedUrl, result) {
+        if (parsedUrl.searchParams.get('layout')) return;
+        this.renderHealth.report('render', result);
+    }
+
     async handleDashboardRequest(req, res, parsedUrl) {
         try {
-            const resolvedLayout = await this.resolveLayout(parsedUrl);
+            let resolvedLayout;
+            try {
+                resolvedLayout = await this.resolveLayout(parsedUrl);
+            } catch (error) {
+                this.reportRender(parsedUrl, { outcome: 'failed', error });
+                throw error;
+            }
             const cacheKey = this.getCacheKey(req.url, resolvedLayout);
             const cached = this.imageCache.get(cacheKey);
 
@@ -511,7 +536,13 @@ class LocalDashboardServer {
                 const showGrid = parsedUrl.searchParams.get('grid') === 'true';
 
                 // Generate new image
-                imageBuffer = await this.generateDashboardBuffer(resolvedLayout, deviceStats, showGrid);
+                try {
+                    imageBuffer = await this.generateDashboardBuffer(resolvedLayout, deviceStats, showGrid);
+                } catch (error) {
+                    this.reportRender(parsedUrl, { outcome: 'failed', error });
+                    throw error;
+                }
+                this.reportRender(parsedUrl, { outcome: 'ok' });
 
                 // Cache the result
                 if (this.cacheEnabled) {
@@ -547,7 +578,6 @@ class LocalDashboardServer {
      */
     feedsForHealth() {
         const all = this.feedHealth.all();
-        const iso = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
         const names = HEALTH_FEEDS.filter((name) => name !== 'horoscope' || name in all);
         const feeds = {};
         for (const name of names) {
@@ -563,6 +593,22 @@ class LocalDashboardServer {
         return feeds;
     }
 
+    /**
+     * The render block of /health: can /dashboard draw a picture? Recorded
+     * facts only. `ok` means a picture was made, not that its data was live or
+     * that the Kindle got the TRMNL screen (the fallback layout renders fine).
+     */
+    renderForHealth() {
+        const entry = this.renderHealth.get('render');
+        return {
+            state: entry.state,
+            lastOkAt: iso(entry.lastOkAt),
+            failingSince: iso(entry.failingSince),
+            failures: entry.failures,
+            lastError: entry.lastError
+        };
+    }
+
     /** The devices block of /health: monitored devices only, never ids typed in a URL. */
     devicesForHealth() {
         const devices = {};
@@ -571,7 +617,7 @@ class LocalDashboardServer {
             const last = staleness ? staleness.lastFetchAt : null;
             devices[id] = {
                 monitored: true,
-                lastFetchAt: Number.isFinite(last) ? new Date(last).toISOString() : null
+                lastFetchAt: iso(last)
             };
         }
         return devices;
@@ -600,6 +646,7 @@ class LocalDashboardServer {
             // kindle/fetch-dashboard.sh gives up on an error from /health, so
             // a failing feed must not blank the wall.
             feeds: this.feedsForHealth(),
+            render: this.renderForHealth(),
             devices: this.devicesForHealth()
         };
 

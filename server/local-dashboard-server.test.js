@@ -803,6 +803,144 @@ async function main() {
         now = BASE;
     }
 
+    console.log('\nTest 11c: /health shows whether pictures can be drawn (spec 80)');
+    {
+        now = BASE;
+        config.TRMNL_MODE = 'off';
+        const s = makeServer({ monitoredDevices: ['v0', 'kitchen'] });
+        let broken = false;
+        let errorText = 'canvas exploded';
+        s.generateDashboardBuffer = async (layout) => {
+            if (broken || layout === 'nope' || layout === '../x') throw new Error(errorText);
+            return Buffer.from('png');
+        };
+        const render = async () => {
+            const res = await get(s, '/health');
+            return { res, render: JSON.parse(text(res)).render };
+        };
+
+        let { res, render: r } = await render();
+        assertEquals(r.state, 'unknown', 'new server: render unknown');
+        assertEquals(r.failures, 0, 'new server: failures 0');
+        assertEquals(r.lastOkAt, null, 'new server: lastOkAt null');
+        assertEquals(res.statusCode, 200, 'new server: 200');
+
+        await get(s, '/dashboard');
+        ({ render: r } = await render());
+        assertEquals(r.state, 'ok', 'one good render: ok');
+        assertEquals(r.lastOkAt, new Date(BASE).toISOString(), 'one good render: lastOkAt is the fake now');
+        assertEquals(s.feedHealth.get('render').state, 'unknown', 'render is not tracked by the feed tracker');
+        check(!('render' in JSON.parse(text(await get(s, '/health'))).feeds), 'render is not in feeds');
+
+        // Three failed renders (each in its own quarter hour so none is cached).
+        broken = true;
+        for (let i = 1; i <= 3; i++) {
+            now = BASE + i * 15 * MIN;
+            assertEquals((await get(s, '/dashboard')).statusCode, 500, `failed render ${i}: 500 as before`);
+        }
+        ({ res, render: r } = await render());
+        assertEquals(res.statusCode, 200, 'failing: /health still 200');
+        assertEquals(JSON.parse(text(res)).status, 'healthy', 'failing: status still healthy');
+        assertEquals(r.state, 'failing', 'three failed renders: failing');
+        assertEquals(r.failures, 3, 'three failed renders: failures 3');
+        assertEquals(r.failingSince, new Date(BASE + 15 * MIN).toISOString(), 'failingSince is the first failure');
+        assertEquals(r.lastOkAt, new Date(BASE).toISOString(), 'lastOkAt kept while failing');
+        assertEquals(r.lastError, 'canvas exploded', 'lastError kept');
+
+        // Hand-opened layouts change nothing, good or bad.
+        now = BASE + 60 * MIN;
+        for (const url of ['/dashboard?layout=nope', '/dashboard?layout=../x', '/dashboard?layout=night']) {
+            assertEquals((await get(s, url)).statusCode, 500, `${url}: 500 as before`);
+        }
+        broken = false;
+        assertEquals((await get(s, '/dashboard?layout=debug')).statusCode, 200, 'good ?layout=debug: 200');
+        assertEquals((await get(s, '/dashboard?layout=nope')).statusCode, 500, 'nope still 500 when not broken');
+        ({ render: r } = await render());
+        assertEquals(r.state, 'failing', 'hand-opened layouts: still failing');
+        assertEquals(r.failures, 3, 'hand-opened layouts: failures unchanged');
+
+        // An empty ?layout= is a bare request: it counts.
+        now = BASE + 70 * MIN;
+        broken = true;
+        await get(s, '/dashboard?layout=');
+        ({ render: r } = await render());
+        assertEquals(r.failures, 4, 'empty ?layout= counts as a bare request');
+        broken = false;
+
+        // A good bare render clears it.
+        now = BASE + 75 * MIN;
+        assertEquals((await get(s, '/dashboard')).statusCode, 200, 'good bare render: 200');
+        ({ render: r } = await render());
+        assertEquals(r.state, 'ok', 'recovered: ok');
+        assertEquals(r.failures, 0, 'recovered: failures 0');
+        assertEquals(r.lastError, null, 'recovered: lastError null');
+        assertEquals(r.failingSince, null, 'recovered: failingSince null');
+        assertEquals(r.lastOkAt, new Date(BASE + 75 * MIN).toISOString(), 'recovered: lastOkAt is the fake now');
+    }
+
+    console.log('\nTest 11d: a cached answer reports nothing; a failed ?device= render counts (spec 80)');
+    {
+        now = BASE;
+        config.TRMNL_MODE = 'off';
+        const s = makeServer({ monitoredDevices: ['v0', 'kitchen'] });
+        let broken = false;
+        s.generateDashboardBuffer = async (layout, stats) => {
+            if (broken) throw new Error('kitchen render failed');
+            return Buffer.from('png');
+        };
+        const renderOf = async () => JSON.parse(text(await get(s, '/health'))).render;
+
+        await get(s, '/dashboard');
+        broken = true;
+        assertEquals((await get(s, '/dashboard?device=kitchen')).statusCode, 500, 'kitchen render fails: 500');
+        let r = await renderOf();
+        assertEquals(r.state, 'failing', 'failed ?device=kitchen: failing');
+        assertEquals(r.failures, 1, 'failed ?device=kitchen: failures 1');
+        broken = false;
+        assertEquals((await get(s, '/dashboard')).statusCode, 200, 'cached bare answer: 200');
+        r = await renderOf();
+        assertEquals(r.state, 'failing', 'cached bare answer: still failing (it reported nothing)');
+        assertEquals(r.failures, 1, 'cached bare answer: failures still 1');
+
+        // A throw while resolving the layout is a failed render too.
+        const t = makeServer();
+        t.resolveLayout = async () => { throw new Error('BYOS check blew up'); };
+        assertEquals((await get(t, '/dashboard')).statusCode, 500, 'resolveLayout throws: 500');
+        assertEquals(JSON.parse(text(await get(t, '/health'))).render.state, 'failing', 'resolveLayout throws: failing');
+
+        // A throw after the render (writing the answer) is not a render failure.
+        const w = makeServer();
+        w.generateDashboardBuffer = async () => Buffer.from('png');
+        const res = fakeRes();
+        const realWriteHead = res.writeHead;
+        let writeFailed = false;
+        res.writeHead = function (...args) {
+            if (!writeFailed) { writeFailed = true; throw new Error('socket closed'); }
+            return realWriteHead.apply(this, args);
+        };
+        await w.handleDashboardRequest({ url: '/dashboard' }, res, new URL('/dashboard', 'http://x'));
+        const wr = JSON.parse(text(await get(w, '/health'))).render;
+        assertEquals(wr.state, 'ok', 'write error after a good render: still ok');
+        assertEquals(wr.failures, 0, 'write error after a good render: failures 0');
+    }
+
+    console.log('\nTest 11e: an address in the render error is not shown on /health (spec 80)');
+    {
+        now = BASE;
+        config.TRMNL_MODE = 'off';
+        const s = makeServer();
+        s.generateDashboardBuffer = async () => {
+            throw new Error('fetch failed for https://secret.example.com/cal?token=SECRET123');
+        };
+        await get(s, '/dashboard');
+        const res = await get(s, '/health');
+        const render = JSON.parse(text(res)).render;
+        assertEquals(render.state, 'failing', 'url error: failing');
+        check(render.lastError.includes('fetch failed for'), 'url error: message kept', render.lastError);
+        check(!text(res).includes('secret.example.com') && !text(res).includes('SECRET123'),
+            'url error: address not in /health', text(res));
+    }
+
     console.log('\nTest 12: the four existing alerts send the same embeds (same as before the sendAlert refactor; checked against HEAD)');
     {
         const RealDate = Date;

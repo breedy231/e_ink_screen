@@ -9,3 +9,5 @@ server/feed-health.js:safeErrorText only strips scheme://... text; a bare key/to
 server/feed-alert.js:29 says weather is asked once a night, but under TRMNL_MODE=only the native layouts are not rendered and there is no /api/weather route: check /health feeds.weather on the Pi; the weather MIN_FAILURES rule may never fire
 server/local-dashboard-server.js:logRetry give-up text mentions "bedtime window closed", misleading for feed alerts
 - server/local-dashboard-server.js:~500 a stranger's ?battery=/&charging= now feed the shared bare cache entry (battery is not in the key), so for up to 60s the desk Kindle could be served a picture drawn with it (only when the layout shows battery); consider ignoring deviceStats for unknown devices (spec 72 review)
+- server/local-dashboard-server.js:488 render health is one global record: a failed or good ?device=kitchen render counts against the v0 wall; decide per-device before spec 82 alerts on it.
+- server/feed-health.js:27 safeErrorText only hides scheme:// addresses; an error text with a bare host/path (no scheme) would reach /health.
