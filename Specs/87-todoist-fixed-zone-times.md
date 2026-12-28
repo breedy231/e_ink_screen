@@ -10,12 +10,17 @@ Todoist's API gives three forms of `due.date`: `2026-12-27`,
 all three, so the last one (8 PM on the 27th in Chicago) shows `2:00 AM` and
 belongs to the wrong day.
 
+The public API v1 docs ("Due dates", read 2026-12-28) confirm it: a fixed-zone
+due has `date` like `2016-12-06T13:00:00.000000Z`, "stored in UTC", plus a
+`timezone` name; floating and full-day dues have no `Z` and `timezone: null`.
+
 ## Scope
 
 - In: in `parseTasks` and `formatDueTime`, a value with a time AND a trailing
   `Z` or `+hh:mm` / `-hh:mm` offset is converted to `config.TIMEZONE` before
   the date (for `isOverdue`), the shown time and spec 86's sort key are taken.
   Use `Intl.DateTimeFormat` (hour cycle `h23`), not process-local getters.
+- Update the `formatDueTime` doc comment (it says every time is naive local).
 - A value with a zone that does not parse: no due date and no time.
 - Out: floating and date-only values (byte-for-byte as today), the fetch, the
   cache (it holds the raw reply, so nothing to migrate).

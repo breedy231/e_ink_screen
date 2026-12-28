@@ -11,12 +11,15 @@ Single. Needs nothing.
 
 ## Scope
 
-- In: remember when the last failing evaluation was. A failing evaluation more
+- In: remember when the last failing evaluation was, updated on EVERY failing
+  evaluation (the gap is between two polls in a row, never measured from
+  `firstFailureAt`, or a long outage would never alert). A failing evaluation more
   than `maxGapMs` (constructor option, default 60 minutes) after it restarts
   `firstFailureAt` at `now`.
 - The restart does not clear `alerted` or the retry count: an outage already
   reported is not reported again the next morning. A healthy result clears the
   new field too.
+- `maxGapMs` must stay well above the Kindle's 15-minute cadence.
 - Out: the threshold, the message, the other alerts.
 
 ## Behavior to test (`trmnl-staleness-alert.test.js`)
@@ -27,6 +30,8 @@ Single. Needs nothing.
 | then every 15 min | one alert after more than 30 min |
 | alert sent, 9 h gap, failing for 1 h more | no second alert |
 | gap of exactly 60 min | clock not restarted |
+| `thresholdMs` 90 min, failing every 15 min for 2 h | one alert (the gap is between polls) |
+| threshold 30 min, failing at 0 and at 45 min | alert at 45 |
 | all existing cases | unchanged |
 
 ## Done when

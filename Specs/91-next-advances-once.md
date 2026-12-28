@@ -12,9 +12,14 @@ playlist on, and both downloads write the same `screen.png.tmp`. A stubbed
 
 ## Scope
 
-- In: `forceAdvance` waits for any running fetch, then uses `startFetch()`
-  (same steps), so polls see `_inflight`. Calls to `forceAdvance` that overlap
-  share one promise.
+- In: `forceAdvance` waits while any fetch is running (check `_inflight` again
+  after each wait: a poll may have started one), then uses `startFetch()`
+  (same steps), so polls see `_inflight`. With nothing running, `startFetch()`
+  is called before the first `await`. Calls to `forceAdvance` that overlap
+  share one promise, stored before the first `await` and cleared when it
+  settles, success or failure.
+- A failed advance now also sets `_lastFailureAt` (from `startFetch`), so polls
+  serve the old screen for 30 s. That is fine.
 - `startFetch`'s cleanup clears `_inflight` only if it still holds its own
   promise. Otherwise the older fetch's cleanup can clear the newer one.
 - Errors still reject to `/next` as today (unconfigured and mock included).
