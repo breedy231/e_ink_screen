@@ -91,6 +91,24 @@ or not up to date. The id is computed once at startup, so it never changes
 until the service restarts. The server also logs `Code id: <id>` at startup
 (`sudo journalctl -u kindle-dashboard | grep "Code id"`).
 
+To make that comparison with one command, run this **from the Mac** (a clean,
+up-to-date `main` checkout, a machine that can reach the Pi):
+
+```bash
+cd server && node check-deploy.js http://<PI_LAN_IP>:3000
+echo $?
+```
+
+It reads `<address>/health` and compares `code.id` with this checkout's id.
+There is no default address; you always give one (the LAN address or
+`<PI_TAILSCALE_IP>`, whichever the Mac can reach).
+
+- Exit 0: `Pi runs this code (<id>)`.
+- Exit 1: the ids differ (both are printed). Deploy and restart, or update this checkout.
+- Exit 2: it could not tell: no address, the Pi is unreachable, the reply has
+  no `code.id` (the Pi runs code from before `code` was added to `/health`, or
+  is not this server), or this checkout's own id cannot be computed.
+
 ---
 
 ## Troubleshooting
