@@ -245,6 +245,16 @@ Look at `http://<PI_LAN_IP>:3000/health` first: `feeds.<name>` shows the state,
 token is the usual cause and needs a new value in `~/dashboard-server/.env`,
 then a restart of the `kindle-dashboard` service.
 
+The server also tells you when it cannot draw at all: if every fresh render
+of `/dashboard` has failed for 30 minutes (and at least 3 times, since one
+Kindle fetch tries 3 times within seconds), one Discord message,
+"Dashboard cannot draw", says so and shows the last error. A good render
+re-arms it; there is no "works again" message. A fetch answered from the
+60-second image cache, or one with a `?layout=` typed in, does not count either
+way. A failed `?device=kitchen` render counts too. Without `DISCORD_WEBHOOK_URL`
+nothing is sent. `/health` `render` shows the same facts. The time and the number
+of tries are fixed in code, not settings.
+
 ### Monitor System Health (24-hour check)
 
 ```bash

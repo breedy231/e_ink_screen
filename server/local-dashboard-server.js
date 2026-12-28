@@ -11,6 +11,13 @@ const { sendDiscordNotification } = require('./notify');
 const { DeviceAlertRegistry, DEFAULT_DEVICE_ID } = require('./device-alerts');
 const { TrmnlStalenessAlertState } = require('./trmnl-staleness-alert');
 
+// "Dashboard cannot draw": every fresh render failed for 30 minutes AND at
+// least 3 times. One Kindle fetch retries 3 times within seconds, so the 3
+// alone proves little: in practice the 30 minutes (two failing polls that far
+// apart) is what gates the alert.
+const RENDER_ALERT_AFTER_MS = 30 * 60 * 1000;
+const RENDER_ALERT_MIN_FAILURES = 3;
+
 /**
  * Clean the ?battery= query value for display. Returns the whole number as a
  * string when raw is 1-3 digits and 0-100 ('078' -> '78'); null for anything
@@ -86,9 +93,10 @@ class LocalDashboardServer {
         this.feedHealth = new FeedHealth({ onReport: (name, entry) => this.checkFeedAndNotify(name, entry) });
         this.services = createServices({ mockData: false, cacheRoot: options.cacheRoot, health: this.feedHealth });
         // Whether /dashboard can draw a picture at all. A second tracker, not
-        // this.feedHealth: that one raises "feed failing" alerts, this one is
-        // only shown on /health (alerts come in a later step).
-        this.renderHealth = new FeedHealth();
+        // this.feedHealth: that one raises "feed failing" alerts. This one is
+        // shown on /health, and only `render` raises an alert (checkRenderAndNotify).
+        this.renderAlert = new FeedAlertState({ thresholdMs: RENDER_ALERT_AFTER_MS, minFailures: RENDER_ALERT_MIN_FAILURES });
+        this.renderHealth = new FeedHealth({ onReport: (name, entry) => { if (name === 'render') this.checkRenderAndNotify(entry); } });
 
         // Pi->BYOS leg watchdog — the Kindle-side staleness alert can't see
         // this failure mode (the Kindle keeps polling happily while the Pi
@@ -139,14 +147,14 @@ class LocalDashboardServer {
 
     /**
      * After a failed Discord send: say whether the alert will be tried again.
-     * Giving up means 3 tries are used, the episode ended, or (bedtime) the
-     * window closed; retries only happen if the condition still holds at the
+     * Giving up means 3 tries are used, the episode ended, or the time for the
+     * alert passed; retries only happen if the condition still holds at the
      * next evaluation.
      */
     logRetry(willRetry) {
         this.log(willRetry
             ? 'Alert not delivered; will retry at the next check if still needed'
-            : 'Alert not delivered; not retrying (3 tries used, episode ended, or bedtime window closed)', 'WARN');
+            : 'Alert not delivered; not retrying (3 tries used, episode ended, or the time for it passed)', 'WARN');
     }
 
     /**
@@ -201,11 +209,41 @@ class LocalDashboardServer {
                 { name: 'Time', value: new Date(Date.now()).toLocaleString('en-US', { timeZone: config.TIMEZONE }), inline: true }
             ]
         };
-        const onFailed = () => state.sendFailed(decision.sendId);
+        this.sendAlertSafely(embed, () => state.sendFailed(decision.sendId));
+    }
+
+    /**
+     * Called each time a fresh render is reported (renderHealth onReport).
+     * Sends one alert per outage once every render has failed for 30 minutes
+     * and at least 3 times (one Kindle fetch retries 3 times within seconds).
+     * Does nothing without a webhook.
+     */
+    checkRenderAndNotify(health) {
+        if (!this.discordWebhookUrl) return;
+
+        const decision = this.renderAlert.evaluate(health, Date.now());
+        if (!decision.notify) return;
+
+        const tries = health.failures === 1 ? '1 try' : `${health.failures} tries`;
+        const failingFor = formatDuration(decision.failingMinutes);
+        this.log(`Dashboard cannot draw: every picture failed for ${failingFor} (${tries}) — sending Discord notification`, 'WARN');
+
+        this.sendAlertSafely({
+            title: 'Dashboard cannot draw',
+            description: `Every picture has failed for **${failingFor}** (${tries}). The Kindle is not getting a new screen.`,
+            color: 0xED4245, // red
+            fields: [
+                { name: 'Last error', value: health.lastError || 'unknown error', inline: false },
+                { name: 'Time', value: new Date(Date.now()).toLocaleString('en-US', { timeZone: config.TIMEZONE }), inline: true }
+            ]
+        }, () => this.renderAlert.sendFailed(decision.sendId));
+    }
+
+    /** sendAlert, but a send that throws instead of rejecting is handled like a failed send. */
+    sendAlertSafely(embed, onFailed) {
         try {
             this.sendAlert(embed, onFailed);
         } catch (err) {
-            // A send that throws instead of rejecting: same as a failed send.
             this.log(`Discord notification error: ${err && err.message}`, 'ERROR');
             this.logRetry(onFailed());
         }

@@ -1223,6 +1223,129 @@ async function main() {
         now = BASE;
     }
 
+    // ---- render alert (spec 82) -------------------------------------------
+
+    // A server whose bare /dashboard render can be broken; alerts are recorded.
+    function makeRenderServer({ webhook = 'https://example.invalid/hook' } = {}) {
+        const s = makeFeedServer({ webhook });
+        s.renderBroken = true;
+        s.generateDashboardBuffer = async () => {
+            if (s.renderBroken) throw new Error('canvas failed for https://secret.example.com/x?token=SECRET');
+            return Buffer.from('png');
+        };
+        return s;
+    }
+    // Ask /dashboard at each time in `times` (ms since BASE, in minutes); returns statuses.
+    async function pollRender(s, minutes) {
+        const statuses = [];
+        for (const m of minutes) {
+            now = BASE + m * MIN;
+            statuses.push((await get(s, '/dashboard')).statusCode);
+            await feedTick();
+        }
+        return statuses;
+    }
+
+    console.log('\nTest 21: 3 render failures within a minute: no alert');
+    {
+        const s = makeRenderServer();
+        const statuses = await pollRender(s, [0, 0.2, 0.5]);
+        assertEquals(s.alerts.length, 0, 'no alert');
+        check(allEqual(statuses, 500), 'every answer is still 500', statuses.join(','));
+        now = BASE;
+    }
+
+    console.log('\nTest 22: failures every 15 min for 1 h: exactly one alert, at 30 min');
+    {
+        const s = makeRenderServer();
+        let alertsAt = [];
+        for (const m of [0, 15, 30, 45, 60]) {
+            const before = s.alerts.length;
+            await pollRender(s, [m]);
+            if (s.alerts.length > before) alertsAt.push(m);
+        }
+        assertEquals(s.alerts.length, 1, 'one alert');
+        assertEquals(alertsAt.join(','), '30', 'sent on the first failure at or after 30 min');
+        const e = s.alerts[0];
+        assertEquals(e.title, 'Dashboard cannot draw', 'title');
+        assertEquals(e.color, 0xED4245, 'red');
+        assertEquals(e.description,
+            'Every picture has failed for **30m** (3 tries). The Kindle is not getting a new screen.',
+            'description');
+        assertEquals(e.fields.map((f) => f.name).join(','), 'Last error,Time', 'fields');
+        assertEquals(e.fields[1].value, new Date(BASE + 30 * MIN).toLocaleString('en-US', { timeZone: config.TIMEZONE }), 'Time field');
+        check(e.fields[0].value.includes('canvas failed'), 'Last error shown', e.fields[0].value);
+        check(!/https?:\/\/|SECRET|secret\.example/.test(JSON.stringify(e)), 'no address or key in the embed', JSON.stringify(e));
+        now = BASE;
+    }
+
+    console.log('\nTest 23: 2 render failures 40 min apart: no alert');
+    {
+        const s = makeRenderServer();
+        await pollRender(s, [0, 40]);
+        assertEquals(s.alerts.length, 0, 'no alert');
+        now = BASE;
+    }
+
+    console.log('\nTest 24: good render, then 40 min of failures again: a second alert');
+    {
+        const s = makeRenderServer();
+        await pollRender(s, [0, 15, 30, 45]);
+        assertEquals(s.alerts.length, 1, 'first outage: one alert');
+        s.renderBroken = false;
+        assertEquals((await pollRender(s, [60]))[0], 200, 'good render: 200');
+        s.renderBroken = true;
+        await pollRender(s, [120, 135, 150, 165]);
+        assertEquals(s.alerts.length, 2, 'second outage: a second alert');
+        now = BASE;
+    }
+
+    console.log('\nTest 25: render alert send fails each time: 3 tries, then quiet');
+    {
+        const s = makeRenderServer({ webhook: 'not a url' });
+        const real = LocalDashboardServer.prototype.sendAlert;
+        let tries = 0;
+        s.sendAlert = (embed, onFailed) => { tries++; return real.call(s, embed, onFailed); };
+        const lines = [];
+        s.log = (message, level) => lines.push(`${level || 'INFO'}: ${message}`);
+        await pollRender(s, [0, 15, 30, 45, 60, 75, 90, 105]);
+        assertEquals(tries, 3, 'sent 3 times, not more');
+        assertEquals(lines.filter((l) => l.includes('will retry')).length, 2, 'two said they will retry');
+        assertEquals(lines.filter((l) => l.includes('not retrying')).length, 1, 'the last gave up');
+        check(!lines.filter((l) => /Alert|Discord|notification/.test(l)).some((l) => l.includes('not a url') || l.includes('SECRET')), 'alert logs hold no webhook or secret');
+        now = BASE;
+    }
+
+    console.log('\nTest 26: render alert with no webhook, or a sendAlert that throws: answered 500, no throw');
+    {
+        const s = makeRenderServer({ webhook: '' });
+        const statuses = await pollRender(s, [0, 15, 30, 45]);
+        assertEquals(s.alerts.length, 0, 'no webhook: nothing sent');
+        check(allEqual(statuses, 500), 'no webhook: every answer 500', statuses.join(','));
+
+        const t = makeRenderServer();
+        let calls = 0;
+        t.sendAlert = () => { calls++; throw new Error('boom'); };
+        const tStatuses = await pollRender(t, [0, 15, 30, 45, 60, 75]);
+        assertEquals(calls, 3, 'throwing sendAlert: tried 3 times, then quiet');
+        check(allEqual(tStatuses, 500), 'throwing sendAlert: every answer 500', tStatuses.join(','));
+
+        // The same through the real sendAlert with a throwing webhook sender is covered by Test 25.
+        now = BASE;
+    }
+
+    console.log('\nTest 27: optimizer failures never raise the render alert');
+    {
+        const s = makeRenderServer();
+        s.renderBroken = false;
+        for (const m of [0, 15, 30, 45, 60]) {
+            now = BASE + m * MIN;
+            s.renderHealth.report('optimizer', { outcome: 'failed', error: 'no PIL' });
+        }
+        assertEquals(s.alerts.length, 0, 'no alert for the optimizer');
+        now = BASE;
+    }
+
     console.warn = realConsoleWarn;
     console.error = realConsoleError;
 
