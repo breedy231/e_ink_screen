@@ -69,3 +69,19 @@ makes that kind of thing show up. It does not change `deploy-to-pi.sh` (see
 | 82 | Discord message when the server cannot draw | 80 |
 | 83 | a stranger's battery number is not drawn | - |
 | 84 | error texts hide key-like values | - |
+
+## Batch of 2026-12-28 (85-93): what the wall says is right
+
+Specs 83 and 84 above are still queued and run first.
+
+| step | what | needs |
+| :- | :- | :- |
+| 85 | optimizer tests use their own temp folder | - |
+| 86 | Todoist: timed tasks in clock order | - |
+| 87 | Todoist: fixed-zone times in Chicago time | 86 |
+| 88 | Todoist: no Markdown marks in task names | - |
+| 89 | calendar: cancelled events are left out | - |
+| 90 | no "screen stale" alert across the night | - |
+| 91 | `/next` advances BYOS once | - |
+| 92 | an empty optimizer result is not sent | 85 |
+| 93 | FitLocal and CTA fetches give up sooner | - |
