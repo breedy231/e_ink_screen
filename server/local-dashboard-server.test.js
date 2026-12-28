@@ -14,6 +14,7 @@ const os = require('os');
 const path = require('path');
 const { createServices } = require('./generate');
 const config = require('./config');
+const { computeCodeId } = require('./code-id');
 // Record what the four existing alerts send (Test 12) without a network. Must
 // happen before the server module is loaded, which takes the function at require
 // time. With no recorder set it passes straight through to the real sender.
@@ -762,6 +763,43 @@ async function main() {
         assertEquals(JSON.stringify(Object.keys(body.devices)), '["v0","kitchen"]', 'v0 and kitchen listed');
         assertEquals(body.devices.kitchen.lastFetchAt, new Date(BASE + MIN).toISOString(), 'kitchen lastFetchAt set');
         assertEquals(body.devices.v0.lastFetchAt, null, 'v0 untouched by kitchen fetch');
+        now = BASE;
+    }
+
+    console.log('\nTest 11b: /health shows which code is running (spec 78)');
+    {
+        now = BASE;
+        const s = makeServer();
+        let body = JSON.parse(text(await get(s, '/health')));
+        const real = computeCodeId();
+        assertEquals(body.code.id, real.id, 'default server: code.id is computeCodeId().id');
+        assertEquals(body.code.files, real.files, 'default server: code.files matches');
+        check(typeof body.code.id === 'string' && body.code.files > 0, 'default server: a real id from real files');
+        assertEquals(body.code.startedAt, new Date(BASE).toISOString(), 'startedAt is when the server object was made');
+        for (const key of ['status', 'timestamp', 'uptime', 'version', 'layout', 'cache', 'trmnl', 'feeds', 'devices']) {
+            check(key in body, `old /health key kept: ${key}`);
+        }
+        assertEquals(body.version, '2.0.0', 'version unchanged');
+
+        const injected = makeServer({ codeId: { id: 'abc', files: 1 } });
+        body = JSON.parse(text(await get(injected, '/health')));
+        assertEquals(JSON.stringify({ id: body.code.id, files: body.code.files }), '{"id":"abc","files":1}', 'codeId option shows in /health');
+
+        const unknown = makeServer({ codeId: { id: null, files: 0 } });
+        const res = await get(unknown, '/health');
+        body = JSON.parse(text(res));
+        assertEquals(res.statusCode, 200, 'null id: still 200');
+        assertEquals(body.status, 'healthy', 'null id: status still healthy');
+        assertEquals(body.code.id, null, 'null id shown as null');
+
+        // A process that was not restarted keeps its old id and start time.
+        const first = JSON.parse(text(await get(s, '/health'))).code;
+        now = BASE + 90 * MIN;
+        const later = JSON.parse(text(await get(s, '/health')));
+        const again = JSON.parse(text(await get(s, '/health')));
+        assertEquals(later.code.startedAt, first.startedAt, 'startedAt same after the clock moves');
+        assertEquals(again.code.startedAt, first.startedAt, 'startedAt same on a second call');
+        assertEquals(later.code.id, first.id, 'id same after the clock moves');
         now = BASE;
     }
 

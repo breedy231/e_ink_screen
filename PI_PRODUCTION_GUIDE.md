@@ -67,6 +67,30 @@ cat /mnt/us/dashboard/dashboard-loop.pid && ps | grep dashboard-loop | grep -v g
 /usr/bin/lipc-get-prop com.lab126.powerd preventScreenSaver
 ```
 
+### Which code is running?
+
+The Pi has no git checkout, so a deploy can arrive without the server
+restarting (or the other way round). `/health` shows what the running process
+loaded:
+
+```bash
+curl http://localhost:3000/health   # on the Pi: look at "code"
+```
+
+- `code.id`: fingerprint of the server files when the process started
+  (`null` if they could not be read; `/health` still answers 200).
+- `code.startedAt`: when the process started.
+- `code.files`: how many files went into the id.
+
+Compare `code.id` with the one from a **clean, up-to-date checkout of `main`**
+on the Mac: `node server/code-id.js` (prints `unknown` and exits 1 if the files
+cannot be read). Same id: the Pi runs that code. Different id: either the deploy did not
+arrive (`./deploy-to-pi.sh`), or it arrived but the service was not restarted
+(`code.startedAt` is older than the deploy), or the Mac checkout is not clean
+or not up to date. The id is computed once at startup, so it never changes
+until the service restarts. The server also logs `Code id: <id>` at startup
+(`sudo journalctl -u kindle-dashboard | grep "Code id"`).
+
 ---
 
 ## Troubleshooting

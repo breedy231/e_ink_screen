@@ -3,6 +3,7 @@
 const http = require('http');
 const { URL } = require('url');
 const config = require('./config');
+const { computeCodeId } = require('./code-id');
 const { generateDashboard, optimizeForEink, createServices } = require('./generate');
 const { FeedHealth } = require('./feed-health');
 const { FeedAlertState, MIN_FAILURES, feedLabel } = require('./feed-alert');
@@ -47,6 +48,13 @@ class LocalDashboardServer {
         this.cacheEnabled = options.cache !== false;
         this.cacheTimeout = options.cacheTimeout || config.CACHE_TTL_MS;
         this.layout = options.layout || config.DEFAULT_LAYOUT;
+
+        // Which code this process loaded: computed once, never per request, so a
+        // process that was not restarted keeps showing its old id on /health.
+        // id is null when the files could not be read; /health still answers 200.
+        this.codeId = options.codeId ?? computeCodeId();
+        // Date.now(), not a bare new Date(): tests replace the clock through Date.now.
+        this.startedAt = new Date(Date.now()).toISOString();
 
         this.imageCache = new Map();
         // Alert state is per-device: a second screen polling this server must
@@ -576,6 +584,7 @@ class LocalDashboardServer {
             timestamp: new Date().toISOString(),
             uptime: process.uptime(),
             version: '2.0.0',
+            code: { id: this.codeId.id, files: this.codeId.files, startedAt: this.startedAt },
             layout: this.layout,
             cache: {
                 enabled: this.cacheEnabled,
@@ -872,6 +881,7 @@ class LocalDashboardServer {
             this.log(`📊 Dashboard endpoint: http://${this.host}:${this.port}/dashboard`);
             this.log(`💚 Health check: http://${this.host}:${this.port}/health`);
             this.log(`📋 API info: http://${this.host}:${this.port}/api`);
+            this.log(`Code id: ${this.codeId.id === null ? 'unknown' : this.codeId.id}`);
             this.log(`🎨 Default layout: ${this.layout}`);
             this.log(`🗄️  Cache: ${this.cacheEnabled} (${this.cacheTimeout}ms TTL)`);
             this.warnIfKindleIpUnset();
