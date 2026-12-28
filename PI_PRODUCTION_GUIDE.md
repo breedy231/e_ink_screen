@@ -67,6 +67,48 @@ cat /mnt/us/dashboard/dashboard-loop.pid && ps | grep dashboard-loop | grep -v g
 /usr/bin/lipc-get-prop com.lab126.powerd preventScreenSaver
 ```
 
+### Which code is running?
+
+The Pi has no git checkout, so a deploy can arrive without the server
+restarting (or the other way round). `/health` shows what the running process
+loaded:
+
+```bash
+curl http://localhost:3000/health   # on the Pi: look at "code"
+```
+
+- `code.id`: fingerprint of the server files when the process started
+  (`null` if they could not be read; `/health` still answers 200).
+- `code.startedAt`: when the process started.
+- `code.files`: how many files went into the id.
+
+Compare `code.id` with the one from a **clean, up-to-date checkout of `main`**
+on the Mac: `node server/code-id.js` (prints `unknown` and exits 1 if the files
+cannot be read). Same id: the Pi runs that code. Different id: either the deploy did not
+arrive (`./deploy-to-pi.sh`), or it arrived but the service was not restarted
+(`code.startedAt` is older than the deploy), or the Mac checkout is not clean
+or not up to date. The id is computed once at startup, so it never changes
+until the service restarts. The server also logs `Code id: <id>` at startup
+(`sudo journalctl -u kindle-dashboard | grep "Code id"`).
+
+To make that comparison with one command, run this **from the Mac** (a clean,
+up-to-date `main` checkout, a machine that can reach the Pi):
+
+```bash
+cd server && node check-deploy.js http://<PI_LAN_IP>:3000
+echo $?
+```
+
+It reads `<address>/health` and compares `code.id` with this checkout's id.
+There is no default address; you always give one (the LAN address or
+`<PI_TAILSCALE_IP>`, whichever the Mac can reach).
+
+- Exit 0: `Pi runs this code (<id>)`.
+- Exit 1: the ids differ (both are printed). Deploy and restart, or update this checkout.
+- Exit 2: it could not tell: no address, the Pi is unreachable, the reply has
+  no `code.id` (the Pi runs code from before `code` was added to `/health`, or
+  is not this server), or this checkout's own id cannot be computed.
+
 ---
 
 ## Troubleshooting
@@ -202,6 +244,16 @@ Look at `http://<PI_LAN_IP>:3000/health` first: `feeds.<name>` shows the state,
 `failingSince`, `lastOkAt` and the last error. An expired Todoist or calendar
 token is the usual cause and needs a new value in `~/dashboard-server/.env`,
 then a restart of the `kindle-dashboard` service.
+
+The server also tells you when it cannot draw at all: if every fresh render
+of `/dashboard` has failed for 30 minutes (and at least 3 times, since one
+Kindle fetch tries 3 times within seconds), one Discord message,
+"Dashboard cannot draw", says so and shows the last error. A good render
+re-arms it; there is no "works again" message. A fetch answered from the
+60-second image cache, or one with a `?layout=` typed in, does not count either
+way. A failed `?device=kitchen` render counts too. Without `DISCORD_WEBHOOK_URL`
+nothing is sent. `/health` `render` shows the same facts. The time and the number
+of tries are fixed in code, not settings.
 
 ### Monitor System Health (24-hour check)
 

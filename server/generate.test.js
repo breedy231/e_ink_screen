@@ -205,6 +205,52 @@ async function optimizerTests() {
         check(dashboardTempFiles().filter(f => !filesBefore.includes(f)).length === 0, 'no temp files left');
         await new Promise(r => setTimeout(r, 100));
         check(missingLogs.length === 1, 'a later close event logs nothing more');
+
+        console.log('\nTest 13: onResult says whether the optimizer worked (spec 81)');
+        const seen = (name, body, options) => {
+            const calls = [];
+            return runOptimizer(fakeDir, name, body, { ...options, onResult: (r) => calls.push(r) }).then(run => ({ run, calls }));
+        };
+        let t = await seen('r-good.sh', 'cp "$2" "$4"');
+        check(t.calls.length === 1 && t.calls[0].ok === true, `works -> ok once (${JSON.stringify(t.calls)})`);
+
+        t = await seen('r-pil.sh', `echo "ModuleNotFoundError: No module named 'PIL'" >&2; exit 1`);
+        check(t.calls.length === 1 && t.calls[0].ok === false, 'missing Pillow -> not ok, once');
+        check(t.calls[0].reason === "exit code 1: ModuleNotFoundError: No module named 'PIL'", `reason is exit code + last stderr line (${t.calls[0].reason})`);
+        check(t.run.result === t.run.input, 'still the original buffer');
+
+        t = await seen('r-lines.sh', 'printf "Traceback (most recent call last):\\n  File x\\nValueError: bad\\n\\n" >&2; exit 2');
+        check(t.calls[0].reason === 'exit code 2: ValueError: bad', `last non-empty stderr line (${t.calls[0].reason})`);
+
+        t = await seen('r-quiet.sh', 'exit 4');
+        check(t.calls.length === 1 && t.calls[0].reason === 'exit code 4', `no stderr -> just the code (${t.calls[0].reason})`);
+
+        t = await seen('r-stuck.sh', 'exec sleep 30', { timeoutMs: 200 });
+        check(t.calls.length === 1 && t.calls[0].ok === false && t.calls[0].reason === 'timed out', `timeout -> timed out (${JSON.stringify(t.calls)})`);
+        await new Promise(r => setTimeout(r, 300));
+        check(t.calls.length === 1, 'the late close after the kill adds no second call');
+
+        t = await seen('r-silent.sh', 'exit 0');
+        check(t.calls.length === 1 && t.calls[0].ok === false && t.calls[0].reason === 'no output file', `exit 0, no file -> not ok (${JSON.stringify(t.calls)})`);
+
+        t = await seen('r-empty.sh', ': > "$4"');
+        check(t.calls.length === 1 && t.calls[0].ok === false && t.calls[0].reason === 'empty output file', `exit 0, empty file -> not ok (${JSON.stringify(t.calls)})`);
+
+        const missingCalls = [];
+        await optimizeForEink(Buffer.from('x'), () => {}, { pythonBin: path.join(fakeDir, 'no-such-program'), onResult: (r) => missingCalls.push(r) });
+        await new Promise(r => setTimeout(r, 100));
+        check(missingCalls.length === 1 && missingCalls[0].ok === false && missingCalls[0].reason === 'spawn error: ENOENT', `missing program -> spawn error, once (${JSON.stringify(missingCalls)})`);
+
+        const throwLogs = [];
+        const throwInput = Buffer.from('original-bytes');
+        const throwBin = path.join(fakeDir, 'r-throw.sh');
+        fs.writeFileSync(throwBin, '#!/bin/sh\ncp "$2" "$4"; printf y >> "$4"\n', { mode: 0o755 });
+        const throwResult = await within(5000, optimizeForEink(throwInput, (msg, level = 'INFO') => throwLogs.push({ msg, level }), { pythonBin: throwBin, onResult: () => { throw new Error('boom'); } }), 'onResult throws');
+        check(throwResult.toString() === 'original-bytesy', 'a throwing onResult still resolves with the optimized buffer');
+        check(throwLogs.length === 1 && throwLogs[0].level === 'WARN', 'the throw is logged as one WARN');
+
+        const noCallback = await runOptimizer(fakeDir, 'r-none.sh', 'exit 1');
+        check(noCallback.result === noCallback.input, 'no onResult given -> same as before');
     } finally {
         fs.rmSync(fakeDir, { recursive: true, force: true });
     }

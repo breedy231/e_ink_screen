@@ -3,12 +3,20 @@
 const http = require('http');
 const { URL } = require('url');
 const config = require('./config');
+const { computeCodeId } = require('./code-id');
 const { generateDashboard, optimizeForEink, createServices } = require('./generate');
 const { FeedHealth } = require('./feed-health');
 const { FeedAlertState, MIN_FAILURES, feedLabel } = require('./feed-alert');
 const { sendDiscordNotification } = require('./notify');
 const { DeviceAlertRegistry, DEFAULT_DEVICE_ID } = require('./device-alerts');
 const { TrmnlStalenessAlertState } = require('./trmnl-staleness-alert');
+
+// "Dashboard cannot draw": every fresh render failed for 30 minutes AND at
+// least 3 times. One Kindle fetch retries 3 times within seconds, so the 3
+// alone proves little: in practice the 30 minutes (two failing polls that far
+// apart) is what gates the alert.
+const RENDER_ALERT_AFTER_MS = 30 * 60 * 1000;
+const RENDER_ALERT_MIN_FAILURES = 3;
 
 /**
  * Clean the ?battery= query value for display. Returns the whole number as a
@@ -40,6 +48,9 @@ function formatDuration(minutes) {
 const HEALTH_FEEDS = ['weather', 'calendar', 'todoist', 'fitness', 'rss',
     'transit-bus', 'transit-train', 'transit-alerts', 'horoscope'];
 
+// ms since the epoch as an ISO string, or null when there is no time.
+const iso = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
+
 class LocalDashboardServer {
     constructor(options = {}) {
         this.port = options.port || config.PORT;
@@ -47,6 +58,13 @@ class LocalDashboardServer {
         this.cacheEnabled = options.cache !== false;
         this.cacheTimeout = options.cacheTimeout || config.CACHE_TTL_MS;
         this.layout = options.layout || config.DEFAULT_LAYOUT;
+
+        // Which code this process loaded: computed once, never per request, so a
+        // process that was not restarted keeps showing its old id on /health.
+        // id is null when the files could not be read; /health still answers 200.
+        this.codeId = options.codeId ?? computeCodeId();
+        // Date.now(), not a bare new Date(): tests replace the clock through Date.now.
+        this.startedAt = new Date(Date.now()).toISOString();
 
         this.imageCache = new Map();
         // Alert state is per-device: a second screen polling this server must
@@ -74,6 +92,11 @@ class LocalDashboardServer {
         this.feedAlerts = new Map(); // feed name -> FeedAlertState, made on first use
         this.feedHealth = new FeedHealth({ onReport: (name, entry) => this.checkFeedAndNotify(name, entry) });
         this.services = createServices({ mockData: false, cacheRoot: options.cacheRoot, health: this.feedHealth });
+        // Whether /dashboard can draw a picture at all. A second tracker, not
+        // this.feedHealth: that one raises "feed failing" alerts. This one is
+        // shown on /health, and only `render` raises an alert (checkRenderAndNotify).
+        this.renderAlert = new FeedAlertState({ thresholdMs: RENDER_ALERT_AFTER_MS, minFailures: RENDER_ALERT_MIN_FAILURES });
+        this.renderHealth = new FeedHealth({ onReport: (name, entry) => { if (name === 'render') this.checkRenderAndNotify(entry); } });
 
         // Pi->BYOS leg watchdog — the Kindle-side staleness alert can't see
         // this failure mode (the Kindle keeps polling happily while the Pi
@@ -124,14 +147,14 @@ class LocalDashboardServer {
 
     /**
      * After a failed Discord send: say whether the alert will be tried again.
-     * Giving up means 3 tries are used, the episode ended, or (bedtime) the
-     * window closed; retries only happen if the condition still holds at the
+     * Giving up means 3 tries are used, the episode ended, or the time for the
+     * alert passed; retries only happen if the condition still holds at the
      * next evaluation.
      */
     logRetry(willRetry) {
         this.log(willRetry
             ? 'Alert not delivered; will retry at the next check if still needed'
-            : 'Alert not delivered; not retrying (3 tries used, episode ended, or bedtime window closed)', 'WARN');
+            : 'Alert not delivered; not retrying (3 tries used, episode ended, or the time for it passed)', 'WARN');
     }
 
     /**
@@ -186,11 +209,41 @@ class LocalDashboardServer {
                 { name: 'Time', value: new Date(Date.now()).toLocaleString('en-US', { timeZone: config.TIMEZONE }), inline: true }
             ]
         };
-        const onFailed = () => state.sendFailed(decision.sendId);
+        this.sendAlertSafely(embed, () => state.sendFailed(decision.sendId));
+    }
+
+    /**
+     * Called each time a fresh render is reported (renderHealth onReport).
+     * Sends one alert per outage once every render has failed for 30 minutes
+     * and at least 3 times (one Kindle fetch retries 3 times within seconds).
+     * Does nothing without a webhook.
+     */
+    checkRenderAndNotify(health) {
+        if (!this.discordWebhookUrl) return;
+
+        const decision = this.renderAlert.evaluate(health, Date.now());
+        if (!decision.notify) return;
+
+        const tries = health.failures === 1 ? '1 try' : `${health.failures} tries`;
+        const failingFor = formatDuration(decision.failingMinutes);
+        this.log(`Dashboard cannot draw: every picture failed for ${failingFor} (${tries}) — sending Discord notification`, 'WARN');
+
+        this.sendAlertSafely({
+            title: 'Dashboard cannot draw',
+            description: `Every picture has failed for **${failingFor}** (${tries}). The Kindle is not getting a new screen.`,
+            color: 0xED4245, // red
+            fields: [
+                { name: 'Last error', value: health.lastError || 'unknown error', inline: false },
+                { name: 'Time', value: new Date(Date.now()).toLocaleString('en-US', { timeZone: config.TIMEZONE }), inline: true }
+            ]
+        }, () => this.renderAlert.sendFailed(decision.sendId));
+    }
+
+    /** sendAlert, but a send that throws instead of rejecting is handled like a failed send. */
+    sendAlertSafely(embed, onFailed) {
         try {
             this.sendAlert(embed, onFailed);
         } catch (err) {
-            // A send that throws instead of rejecting: same as a failed send.
             this.log(`Discord notification error: ${err && err.message}`, 'ERROR');
             this.logRetry(onFailed());
         }
@@ -458,14 +511,36 @@ class LocalDashboardServer {
         });
 
         this.log(`Dashboard generated: ${imageBuffer.length} bytes, applying e-ink optimization...`);
-        const optimizedBuffer = await optimizeForEink(imageBuffer, (msg, level = 'INFO') => this.log(msg, level));
+        // Unlike `render`, this is reported for every layout: whether Python and
+        // Pillow work does not depend on which layout was asked for.
+        const optimizedBuffer = await optimizeForEink(imageBuffer, (msg, level = 'INFO') => this.log(msg, level), {
+            onResult: ({ ok, reason }) => this.renderHealth.report('optimizer', ok ? { outcome: 'ok' } : { outcome: 'failed', error: reason })
+        });
         this.log(`E-ink optimization complete: ${optimizedBuffer.length} bytes`);
         return optimizedBuffer;
     }
 
+    /**
+     * Record one fresh render on /health's `render` block. A request with a
+     * non-empty ?layout= reports nothing, good or bad: the Kindle's 15-minute
+     * fetch never sends one (the once-a-night ?layout=night has its own
+     * fallback on the Kindle), so a layout opened by hand must not look like a
+     * broken wall, and a good one must not hide a broken wall.
+     */
+    reportRender(parsedUrl, result) {
+        if (parsedUrl.searchParams.get('layout')) return;
+        this.renderHealth.report('render', result);
+    }
+
     async handleDashboardRequest(req, res, parsedUrl) {
         try {
-            const resolvedLayout = await this.resolveLayout(parsedUrl);
+            let resolvedLayout;
+            try {
+                resolvedLayout = await this.resolveLayout(parsedUrl);
+            } catch (error) {
+                this.reportRender(parsedUrl, { outcome: 'failed', error });
+                throw error;
+            }
             const cacheKey = this.getCacheKey(req.url, resolvedLayout);
             const cached = this.imageCache.get(cacheKey);
 
@@ -503,7 +578,13 @@ class LocalDashboardServer {
                 const showGrid = parsedUrl.searchParams.get('grid') === 'true';
 
                 // Generate new image
-                imageBuffer = await this.generateDashboardBuffer(resolvedLayout, deviceStats, showGrid);
+                try {
+                    imageBuffer = await this.generateDashboardBuffer(resolvedLayout, deviceStats, showGrid);
+                } catch (error) {
+                    this.reportRender(parsedUrl, { outcome: 'failed', error });
+                    throw error;
+                }
+                this.reportRender(parsedUrl, { outcome: 'ok' });
 
                 // Cache the result
                 if (this.cacheEnabled) {
@@ -539,7 +620,6 @@ class LocalDashboardServer {
      */
     feedsForHealth() {
         const all = this.feedHealth.all();
-        const iso = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
         const names = HEALTH_FEEDS.filter((name) => name !== 'horoscope' || name in all);
         const feeds = {};
         for (const name of names) {
@@ -555,6 +635,31 @@ class LocalDashboardServer {
         return feeds;
     }
 
+    /**
+     * The render block of /health: can /dashboard draw a picture? Recorded
+     * facts only. `ok` means a picture was made, not that its data was live or
+     * that the Kindle got the TRMNL screen (the fallback layout renders fine).
+     */
+    renderForHealth() {
+        return this.healthEntry('render');
+    }
+
+    /** The optimizer block of /health: did the Pillow pass work, or is the wall unoptimized? */
+    optimizerForHealth() {
+        return this.healthEntry('optimizer');
+    }
+
+    healthEntry(name) {
+        const entry = this.renderHealth.get(name);
+        return {
+            state: entry.state,
+            lastOkAt: iso(entry.lastOkAt),
+            failingSince: iso(entry.failingSince),
+            failures: entry.failures,
+            lastError: entry.lastError
+        };
+    }
+
     /** The devices block of /health: monitored devices only, never ids typed in a URL. */
     devicesForHealth() {
         const devices = {};
@@ -563,7 +668,7 @@ class LocalDashboardServer {
             const last = staleness ? staleness.lastFetchAt : null;
             devices[id] = {
                 monitored: true,
-                lastFetchAt: Number.isFinite(last) ? new Date(last).toISOString() : null
+                lastFetchAt: iso(last)
             };
         }
         return devices;
@@ -576,6 +681,7 @@ class LocalDashboardServer {
             timestamp: new Date().toISOString(),
             uptime: process.uptime(),
             version: '2.0.0',
+            code: { id: this.codeId.id, files: this.codeId.files, startedAt: this.startedAt },
             layout: this.layout,
             cache: {
                 enabled: this.cacheEnabled,
@@ -591,6 +697,8 @@ class LocalDashboardServer {
             // kindle/fetch-dashboard.sh gives up on an error from /health, so
             // a failing feed must not blank the wall.
             feeds: this.feedsForHealth(),
+            render: this.renderForHealth(),
+            optimizer: this.optimizerForHealth(),
             devices: this.devicesForHealth()
         };
 
@@ -872,6 +980,7 @@ class LocalDashboardServer {
             this.log(`📊 Dashboard endpoint: http://${this.host}:${this.port}/dashboard`);
             this.log(`💚 Health check: http://${this.host}:${this.port}/health`);
             this.log(`📋 API info: http://${this.host}:${this.port}/api`);
+            this.log(`Code id: ${this.codeId.id === null ? 'unknown' : this.codeId.id}`);
             this.log(`🎨 Default layout: ${this.layout}`);
             this.log(`🗄️  Cache: ${this.cacheEnabled} (${this.cacheTimeout}ms TTL)`);
             this.warnIfKindleIpUnset();

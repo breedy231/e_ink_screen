@@ -14,6 +14,7 @@ const os = require('os');
 const path = require('path');
 const { createServices } = require('./generate');
 const config = require('./config');
+const { computeCodeId } = require('./code-id');
 // Record what the four existing alerts send (Test 12) without a network. Must
 // happen before the server module is loaded, which takes the function at require
 // time. With no recorder set it passes straight through to the real sender.
@@ -765,6 +766,203 @@ async function main() {
         now = BASE;
     }
 
+    console.log('\nTest 11b: /health shows which code is running (spec 78)');
+    {
+        now = BASE;
+        const s = makeServer();
+        let body = JSON.parse(text(await get(s, '/health')));
+        const real = computeCodeId();
+        assertEquals(body.code.id, real.id, 'default server: code.id is computeCodeId().id');
+        assertEquals(body.code.files, real.files, 'default server: code.files matches');
+        check(typeof body.code.id === 'string' && body.code.files > 0, 'default server: a real id from real files');
+        assertEquals(body.code.startedAt, new Date(BASE).toISOString(), 'startedAt is when the server object was made');
+        for (const key of ['status', 'timestamp', 'uptime', 'version', 'layout', 'cache', 'trmnl', 'feeds', 'devices']) {
+            check(key in body, `old /health key kept: ${key}`);
+        }
+        assertEquals(body.version, '2.0.0', 'version unchanged');
+
+        const injected = makeServer({ codeId: { id: 'abc', files: 1 } });
+        body = JSON.parse(text(await get(injected, '/health')));
+        assertEquals(JSON.stringify({ id: body.code.id, files: body.code.files }), '{"id":"abc","files":1}', 'codeId option shows in /health');
+
+        const unknown = makeServer({ codeId: { id: null, files: 0 } });
+        const res = await get(unknown, '/health');
+        body = JSON.parse(text(res));
+        assertEquals(res.statusCode, 200, 'null id: still 200');
+        assertEquals(body.status, 'healthy', 'null id: status still healthy');
+        assertEquals(body.code.id, null, 'null id shown as null');
+
+        // A process that was not restarted keeps its old id and start time.
+        const first = JSON.parse(text(await get(s, '/health'))).code;
+        now = BASE + 90 * MIN;
+        const later = JSON.parse(text(await get(s, '/health')));
+        const again = JSON.parse(text(await get(s, '/health')));
+        assertEquals(later.code.startedAt, first.startedAt, 'startedAt same after the clock moves');
+        assertEquals(again.code.startedAt, first.startedAt, 'startedAt same on a second call');
+        assertEquals(later.code.id, first.id, 'id same after the clock moves');
+        now = BASE;
+    }
+
+    console.log('\nTest 11c: /health shows whether pictures can be drawn (spec 80)');
+    {
+        now = BASE;
+        config.TRMNL_MODE = 'off';
+        const s = makeServer({ monitoredDevices: ['v0', 'kitchen'] });
+        let broken = false;
+        let errorText = 'canvas exploded';
+        s.generateDashboardBuffer = async (layout) => {
+            if (broken || layout === 'nope' || layout === '../x') throw new Error(errorText);
+            return Buffer.from('png');
+        };
+        const render = async () => {
+            const res = await get(s, '/health');
+            return { res, render: JSON.parse(text(res)).render };
+        };
+
+        let { res, render: r } = await render();
+        assertEquals(r.state, 'unknown', 'new server: render unknown');
+        assertEquals(r.failures, 0, 'new server: failures 0');
+        assertEquals(r.lastOkAt, null, 'new server: lastOkAt null');
+        assertEquals(res.statusCode, 200, 'new server: 200');
+
+        await get(s, '/dashboard');
+        ({ render: r } = await render());
+        assertEquals(r.state, 'ok', 'one good render: ok');
+        assertEquals(r.lastOkAt, new Date(BASE).toISOString(), 'one good render: lastOkAt is the fake now');
+        assertEquals(s.feedHealth.get('render').state, 'unknown', 'render is not tracked by the feed tracker');
+        check(!('render' in JSON.parse(text(await get(s, '/health'))).feeds), 'render is not in feeds');
+
+        // Three failed renders (each in its own quarter hour so none is cached).
+        broken = true;
+        for (let i = 1; i <= 3; i++) {
+            now = BASE + i * 15 * MIN;
+            assertEquals((await get(s, '/dashboard')).statusCode, 500, `failed render ${i}: 500 as before`);
+        }
+        ({ res, render: r } = await render());
+        assertEquals(res.statusCode, 200, 'failing: /health still 200');
+        assertEquals(JSON.parse(text(res)).status, 'healthy', 'failing: status still healthy');
+        assertEquals(r.state, 'failing', 'three failed renders: failing');
+        assertEquals(r.failures, 3, 'three failed renders: failures 3');
+        assertEquals(r.failingSince, new Date(BASE + 15 * MIN).toISOString(), 'failingSince is the first failure');
+        assertEquals(r.lastOkAt, new Date(BASE).toISOString(), 'lastOkAt kept while failing');
+        assertEquals(r.lastError, 'canvas exploded', 'lastError kept');
+
+        // Hand-opened layouts change nothing, good or bad.
+        now = BASE + 60 * MIN;
+        for (const url of ['/dashboard?layout=nope', '/dashboard?layout=../x', '/dashboard?layout=night']) {
+            assertEquals((await get(s, url)).statusCode, 500, `${url}: 500 as before`);
+        }
+        broken = false;
+        assertEquals((await get(s, '/dashboard?layout=debug')).statusCode, 200, 'good ?layout=debug: 200');
+        assertEquals((await get(s, '/dashboard?layout=nope')).statusCode, 500, 'nope still 500 when not broken');
+        ({ render: r } = await render());
+        assertEquals(r.state, 'failing', 'hand-opened layouts: still failing');
+        assertEquals(r.failures, 3, 'hand-opened layouts: failures unchanged');
+
+        // An empty ?layout= is a bare request: it counts.
+        now = BASE + 70 * MIN;
+        broken = true;
+        await get(s, '/dashboard?layout=');
+        ({ render: r } = await render());
+        assertEquals(r.failures, 4, 'empty ?layout= counts as a bare request');
+        broken = false;
+
+        // A good bare render clears it.
+        now = BASE + 75 * MIN;
+        assertEquals((await get(s, '/dashboard')).statusCode, 200, 'good bare render: 200');
+        ({ render: r } = await render());
+        assertEquals(r.state, 'ok', 'recovered: ok');
+        assertEquals(r.failures, 0, 'recovered: failures 0');
+        assertEquals(r.lastError, null, 'recovered: lastError null');
+        assertEquals(r.failingSince, null, 'recovered: failingSince null');
+        assertEquals(r.lastOkAt, new Date(BASE + 75 * MIN).toISOString(), 'recovered: lastOkAt is the fake now');
+    }
+
+    console.log('\nTest 11c2: /health shows whether the e-ink optimizer works (spec 81)');
+    {
+        now = BASE;
+        config.TRMNL_MODE = 'off';
+        const s = makeServer();
+        const optimizerOf = async () => JSON.parse(text(await get(s, '/health'))).optimizer;
+        let o = await optimizerOf();
+        assertEquals(o.state, 'unknown', 'new server: optimizer unknown');
+        assertEquals(o.failures, 0, 'new server: failures 0');
+        s.renderHealth.report('optimizer', { outcome: 'failed', error: "exit code 1: ModuleNotFoundError: No module named 'PIL'" });
+        o = await optimizerOf();
+        assertEquals(o.state, 'failing', 'after a failed call: failing');
+        assertEquals(o.failures, 1, 'after a failed call: failures 1');
+        check(o.lastError.includes('No module named'), 'lastError shows why');
+        assertEquals(JSON.parse(text(await get(s, '/health'))).render.state, 'unknown', 'render block is not touched');
+        s.renderHealth.report('optimizer', { outcome: 'ok' });
+        o = await optimizerOf();
+        assertEquals(o.state, 'ok', 'after a good call: ok');
+        assertEquals(o.lastError, null, 'after a good call: lastError null');
+        assertEquals(o.lastOkAt, new Date(BASE).toISOString(), 'lastOkAt is the fake now');
+    }
+
+    console.log('\nTest 11d: a cached answer reports nothing; a failed ?device= render counts (spec 80)');
+    {
+        now = BASE;
+        config.TRMNL_MODE = 'off';
+        const s = makeServer({ monitoredDevices: ['v0', 'kitchen'] });
+        let broken = false;
+        s.generateDashboardBuffer = async (layout, stats) => {
+            if (broken) throw new Error('kitchen render failed');
+            return Buffer.from('png');
+        };
+        const renderOf = async () => JSON.parse(text(await get(s, '/health'))).render;
+
+        await get(s, '/dashboard');
+        broken = true;
+        assertEquals((await get(s, '/dashboard?device=kitchen')).statusCode, 500, 'kitchen render fails: 500');
+        let r = await renderOf();
+        assertEquals(r.state, 'failing', 'failed ?device=kitchen: failing');
+        assertEquals(r.failures, 1, 'failed ?device=kitchen: failures 1');
+        broken = false;
+        assertEquals((await get(s, '/dashboard')).statusCode, 200, 'cached bare answer: 200');
+        r = await renderOf();
+        assertEquals(r.state, 'failing', 'cached bare answer: still failing (it reported nothing)');
+        assertEquals(r.failures, 1, 'cached bare answer: failures still 1');
+
+        // A throw while resolving the layout is a failed render too.
+        const t = makeServer();
+        t.resolveLayout = async () => { throw new Error('BYOS check blew up'); };
+        assertEquals((await get(t, '/dashboard')).statusCode, 500, 'resolveLayout throws: 500');
+        assertEquals(JSON.parse(text(await get(t, '/health'))).render.state, 'failing', 'resolveLayout throws: failing');
+
+        // A throw after the render (writing the answer) is not a render failure.
+        const w = makeServer();
+        w.generateDashboardBuffer = async () => Buffer.from('png');
+        const res = fakeRes();
+        const realWriteHead = res.writeHead;
+        let writeFailed = false;
+        res.writeHead = function (...args) {
+            if (!writeFailed) { writeFailed = true; throw new Error('socket closed'); }
+            return realWriteHead.apply(this, args);
+        };
+        await w.handleDashboardRequest({ url: '/dashboard' }, res, new URL('/dashboard', 'http://x'));
+        const wr = JSON.parse(text(await get(w, '/health'))).render;
+        assertEquals(wr.state, 'ok', 'write error after a good render: still ok');
+        assertEquals(wr.failures, 0, 'write error after a good render: failures 0');
+    }
+
+    console.log('\nTest 11e: an address in the render error is not shown on /health (spec 80)');
+    {
+        now = BASE;
+        config.TRMNL_MODE = 'off';
+        const s = makeServer();
+        s.generateDashboardBuffer = async () => {
+            throw new Error('fetch failed for https://secret.example.com/cal?token=SECRET123');
+        };
+        await get(s, '/dashboard');
+        const res = await get(s, '/health');
+        const render = JSON.parse(text(res)).render;
+        assertEquals(render.state, 'failing', 'url error: failing');
+        check(render.lastError.includes('fetch failed for'), 'url error: message kept', render.lastError);
+        check(!text(res).includes('secret.example.com') && !text(res).includes('SECRET123'),
+            'url error: address not in /health', text(res));
+    }
+
     console.log('\nTest 12: the four existing alerts send the same embeds (same as before the sendAlert refactor; checked against HEAD)');
     {
         const RealDate = Date;
@@ -1022,6 +1220,129 @@ async function main() {
         assertEquals(s.alerts[0].title, 'Weather feed failing', 'weather title');
         s.feedHealth.report('calendar', { outcome: 'unconfigured' });
         assertEquals(s.alerts.length, 1, 'unconfigured feed: no alert');
+        now = BASE;
+    }
+
+    // ---- render alert (spec 82) -------------------------------------------
+
+    // A server whose bare /dashboard render can be broken; alerts are recorded.
+    function makeRenderServer({ webhook = 'https://example.invalid/hook' } = {}) {
+        const s = makeFeedServer({ webhook });
+        s.renderBroken = true;
+        s.generateDashboardBuffer = async () => {
+            if (s.renderBroken) throw new Error('canvas failed for https://secret.example.com/x?token=SECRET');
+            return Buffer.from('png');
+        };
+        return s;
+    }
+    // Ask /dashboard at each time in `times` (ms since BASE, in minutes); returns statuses.
+    async function pollRender(s, minutes) {
+        const statuses = [];
+        for (const m of minutes) {
+            now = BASE + m * MIN;
+            statuses.push((await get(s, '/dashboard')).statusCode);
+            await feedTick();
+        }
+        return statuses;
+    }
+
+    console.log('\nTest 21: 3 render failures within a minute: no alert');
+    {
+        const s = makeRenderServer();
+        const statuses = await pollRender(s, [0, 0.2, 0.5]);
+        assertEquals(s.alerts.length, 0, 'no alert');
+        check(allEqual(statuses, 500), 'every answer is still 500', statuses.join(','));
+        now = BASE;
+    }
+
+    console.log('\nTest 22: failures every 15 min for 1 h: exactly one alert, at 30 min');
+    {
+        const s = makeRenderServer();
+        let alertsAt = [];
+        for (const m of [0, 15, 30, 45, 60]) {
+            const before = s.alerts.length;
+            await pollRender(s, [m]);
+            if (s.alerts.length > before) alertsAt.push(m);
+        }
+        assertEquals(s.alerts.length, 1, 'one alert');
+        assertEquals(alertsAt.join(','), '30', 'sent on the first failure at or after 30 min');
+        const e = s.alerts[0];
+        assertEquals(e.title, 'Dashboard cannot draw', 'title');
+        assertEquals(e.color, 0xED4245, 'red');
+        assertEquals(e.description,
+            'Every picture has failed for **30m** (3 tries). The Kindle is not getting a new screen.',
+            'description');
+        assertEquals(e.fields.map((f) => f.name).join(','), 'Last error,Time', 'fields');
+        assertEquals(e.fields[1].value, new Date(BASE + 30 * MIN).toLocaleString('en-US', { timeZone: config.TIMEZONE }), 'Time field');
+        check(e.fields[0].value.includes('canvas failed'), 'Last error shown', e.fields[0].value);
+        check(!/https?:\/\/|SECRET|secret\.example/.test(JSON.stringify(e)), 'no address or key in the embed', JSON.stringify(e));
+        now = BASE;
+    }
+
+    console.log('\nTest 23: 2 render failures 40 min apart: no alert');
+    {
+        const s = makeRenderServer();
+        await pollRender(s, [0, 40]);
+        assertEquals(s.alerts.length, 0, 'no alert');
+        now = BASE;
+    }
+
+    console.log('\nTest 24: good render, then 40 min of failures again: a second alert');
+    {
+        const s = makeRenderServer();
+        await pollRender(s, [0, 15, 30, 45]);
+        assertEquals(s.alerts.length, 1, 'first outage: one alert');
+        s.renderBroken = false;
+        assertEquals((await pollRender(s, [60]))[0], 200, 'good render: 200');
+        s.renderBroken = true;
+        await pollRender(s, [120, 135, 150, 165]);
+        assertEquals(s.alerts.length, 2, 'second outage: a second alert');
+        now = BASE;
+    }
+
+    console.log('\nTest 25: render alert send fails each time: 3 tries, then quiet');
+    {
+        const s = makeRenderServer({ webhook: 'not a url' });
+        const real = LocalDashboardServer.prototype.sendAlert;
+        let tries = 0;
+        s.sendAlert = (embed, onFailed) => { tries++; return real.call(s, embed, onFailed); };
+        const lines = [];
+        s.log = (message, level) => lines.push(`${level || 'INFO'}: ${message}`);
+        await pollRender(s, [0, 15, 30, 45, 60, 75, 90, 105]);
+        assertEquals(tries, 3, 'sent 3 times, not more');
+        assertEquals(lines.filter((l) => l.includes('will retry')).length, 2, 'two said they will retry');
+        assertEquals(lines.filter((l) => l.includes('not retrying')).length, 1, 'the last gave up');
+        check(!lines.filter((l) => /Alert|Discord|notification/.test(l)).some((l) => l.includes('not a url') || l.includes('SECRET')), 'alert logs hold no webhook or secret');
+        now = BASE;
+    }
+
+    console.log('\nTest 26: render alert with no webhook, or a sendAlert that throws: answered 500, no throw');
+    {
+        const s = makeRenderServer({ webhook: '' });
+        const statuses = await pollRender(s, [0, 15, 30, 45]);
+        assertEquals(s.alerts.length, 0, 'no webhook: nothing sent');
+        check(allEqual(statuses, 500), 'no webhook: every answer 500', statuses.join(','));
+
+        const t = makeRenderServer();
+        let calls = 0;
+        t.sendAlert = () => { calls++; throw new Error('boom'); };
+        const tStatuses = await pollRender(t, [0, 15, 30, 45, 60, 75]);
+        assertEquals(calls, 3, 'throwing sendAlert: tried 3 times, then quiet');
+        check(allEqual(tStatuses, 500), 'throwing sendAlert: every answer 500', tStatuses.join(','));
+
+        // The same through the real sendAlert with a throwing webhook sender is covered by Test 25.
+        now = BASE;
+    }
+
+    console.log('\nTest 27: optimizer failures never raise the render alert');
+    {
+        const s = makeRenderServer();
+        s.renderBroken = false;
+        for (const m of [0, 15, 30, 45, 60]) {
+            now = BASE + m * MIN;
+            s.renderHealth.report('optimizer', { outcome: 'failed', error: 'no PIL' });
+        }
+        assertEquals(s.alerts.length, 0, 'no alert for the optimizer');
         now = BASE;
     }
 
