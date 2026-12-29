@@ -363,8 +363,7 @@ class LocalDashboardServer {
         if (query.get('grid') === 'true') params.set('grid', 'true');
 
         const deviceId = this.deviceAlerts.resolveId(query.get('device'));
-        if (deviceId !== DEFAULT_DEVICE_ID
-            && Object.prototype.hasOwnProperty.call(this.deviceAlerts.profiles, deviceId)) {
+        if (deviceId !== DEFAULT_DEVICE_ID && this.isDrawnDevice(deviceId)) {
             params.set('device', deviceId);
         }
 
@@ -375,6 +374,16 @@ class LocalDashboardServer {
         // render cached at :59:50 (e.g. after a manual /next or a restart).
         const quarter = Math.floor(Date.now() / (15 * 60 * 1000));
         return `${parsedUrl.pathname}${search ? '?' + search : ''}#q${quarter}`;
+    }
+
+    /**
+     * True for the default device and for any device with a profile (an own
+     * key: `constructor` is a valid device id). These are the ids the cache key
+     * tells apart and the only ones whose ?battery= is drawn on the screen.
+     */
+    isDrawnDevice(deviceId) {
+        return deviceId === DEFAULT_DEVICE_ID
+            || Object.prototype.hasOwnProperty.call(this.deviceAlerts.profiles, deviceId);
     }
 
     /**
@@ -561,17 +570,21 @@ class LocalDashboardServer {
 
             // Construct deviceStats from query params. The screen only ever
             // sees a clean 0-100 number: a junk value (gasgauge error text,
-            // "N/A") is dropped rather than drawn.
+            // "N/A") is dropped rather than drawn. So is any number from a
+            // device the cache key does not tell apart (a stranger shares the
+            // desk Kindle's entry, so its level must not end up in it).
             const screenBatteryLevel = batteryLevelFromQuery(batteryLevel);
-            const deviceStats = screenBatteryLevel !== null ? {
+            const deviceStats = screenBatteryLevel !== null && this.isDrawnDevice(deviceId) ? {
                 battery: { level: screenBatteryLevel, voltage: 'unknown' },
                 charging: chargingStatus === '1',
             } : null;
 
             let imageBuffer;
 
-            // Check cache first
-            if (this.isCacheValid(cached)) {
+            // Check cache first. A request that brings a battery level does not
+            // use an entry drawn without one: it renders and replaces it. A
+            // request without one may use any entry.
+            if (this.isCacheValid(cached) && (!deviceStats || cached.withStats)) {
                 this.log(`Serving cached dashboard for ${cacheKey}`);
                 imageBuffer = cached.buffer;
             } else {
@@ -590,7 +603,8 @@ class LocalDashboardServer {
                 if (this.cacheEnabled) {
                     this.imageCache.set(cacheKey, {
                         buffer: imageBuffer,
-                        timestamp: Date.now()
+                        timestamp: Date.now(),
+                        withStats: deviceStats !== null
                     });
                     this.log(`Cached dashboard for ${cacheKey}`);
                 }

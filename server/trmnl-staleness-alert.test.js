@@ -115,6 +115,103 @@ function runTests() {
         assert(!next.stale, 'background fetch landing clears it');
     }
 
+    console.log('\nOne bad poll at night and one in the morning (spec 90):');
+    {
+        const bad = (fetchedAt) => ({ source: 'expired-cache', fetchedAt });
+        const s = new TrmnlStalenessAlertState({ thresholdMs: 30 * MIN });
+        s.evaluate(bad(T0 - 60 * MIN), T0);
+        const morning = s.evaluate(bad(T0 - 60 * MIN), T0 + 9 * 60 * MIN);
+        assert(!morning.stale && !morning.notify, 'failing at 0 and 9 h later does not alert');
+        assert(morning.failingMinutes === 0, 'the clock restarted at the morning poll');
+        let notifies = 0;
+        for (const m of [15, 30, 45]) {
+            const d = s.evaluate(bad(T0 - 60 * MIN), T0 + 9 * 60 * MIN + m * MIN);
+            if (d.notify) notifies++;
+            if (m === 30) assert(!d.notify, 'quiet at exactly 30 min');
+        }
+        assert(notifies === 1, 'then one alert after more than 30 min of polls');
+    }
+
+    console.log('\nAn outage already reported is not reported again next morning:');
+    {
+        const bad = { source: 'expired-cache', fetchedAt: T0 - 60 * MIN };
+        const s = new TrmnlStalenessAlertState({ thresholdMs: 30 * MIN });
+        s.evaluate(bad, T0);
+        assert(s.evaluate(bad, T0 + 45 * MIN).notify, 'first alert fires');
+        const morning = s.evaluate(bad, T0 + 45 * MIN + 9 * 60 * MIN);
+        assert(!morning.notify, 'the 9 h gap poll does not alert again');
+        let again = false;
+        for (let m = 15; m <= 60; m += 15) {
+            if (s.evaluate(bad, T0 + 45 * MIN + 9 * 60 * MIN + m * MIN).notify) again = true;
+        }
+        assert(!again, 'failing for 1 h more does not alert again');
+    }
+
+    console.log('\nA failed send still has its retries after a long gap:');
+    {
+        const bad = { source: 'expired-cache', fetchedAt: T0 - 60 * MIN };
+        const s = new TrmnlStalenessAlertState({ thresholdMs: 30 * MIN });
+        s.evaluate(bad, T0);
+        s.evaluate(bad, T0 + 45 * MIN);
+        s.sendFailed(s.retry.id); // attempt 1 failed
+        s.evaluate(bad, T0 + 10 * 60 * MIN); // morning: restart, not cleared
+        assert(s.retry.attempts === 1, 'retry count survives the restart');
+    }
+
+    console.log('\nThe gap is measured from the last failing poll, not from the first:');
+    {
+        const bad = { source: 'expired-cache', fetchedAt: T0 - 60 * MIN };
+        const s = new TrmnlStalenessAlertState({ thresholdMs: 30 * MIN });
+        s.evaluate(bad, T0);
+        // exactly 60 min gap: clock not restarted
+        const d = s.evaluate(bad, T0 + 60 * MIN);
+        assert(d.failingMinutes === 60 && d.notify, 'gap of exactly 60 min keeps the clock');
+        const s2 = new TrmnlStalenessAlertState({ thresholdMs: 30 * MIN });
+        s2.evaluate(bad, T0);
+        const d2 = s2.evaluate(bad, T0 + 60 * MIN + 1);
+        assert(d2.failingMinutes === 0 && !d2.notify, 'a gap just over 60 min restarts it');
+        // long outage polled every 15 min for 10 h never has a long gap
+        const s3 = new TrmnlStalenessAlertState({ thresholdMs: 30 * MIN });
+        let n = 0;
+        for (let m = 0; m <= 600; m += 15) if (s3.evaluate(bad, T0 + m * MIN).notify) n++;
+        assert(n === 1, 'a 10 h outage polled every 15 min alerts once');
+    }
+
+    console.log('\nA threshold above maxGapMs still alerts (the gap is between polls):');
+    {
+        const bad = { source: 'expired-cache', fetchedAt: T0 - 60 * MIN };
+        const s = new TrmnlStalenessAlertState({ thresholdMs: 90 * MIN });
+        let n = 0;
+        for (let m = 0; m <= 120; m += 15) if (s.evaluate(bad, T0 + m * MIN).notify) n++;
+        assert(n === 1, 'thresholdMs 90 min, failing every 15 min for 2 h: one alert');
+    }
+
+    console.log('\nSparse polls past the threshold still alert:');
+    {
+        const bad = { source: 'expired-cache', fetchedAt: T0 - 60 * MIN };
+        const s = new TrmnlStalenessAlertState({ thresholdMs: 30 * MIN });
+        s.evaluate(bad, T0);
+        assert(s.evaluate(bad, T0 + 45 * MIN).notify, 'failing at 0 and at 45 min alerts at 45');
+    }
+
+    console.log('\nmaxGapMs is configurable:');
+    {
+        const bad = { source: 'expired-cache', fetchedAt: T0 - 60 * MIN };
+        const s = new TrmnlStalenessAlertState({ thresholdMs: 30 * MIN, maxGapMs: 20 * MIN });
+        s.evaluate(bad, T0);
+        const d = s.evaluate(bad, T0 + 25 * MIN);
+        assert(d.failingMinutes === 0, 'a 25 min gap restarts the clock when maxGapMs is 20 min');
+    }
+
+    console.log('\nRecovery clears the last-failure memory:');
+    {
+        const bad = { source: 'expired-cache', fetchedAt: T0 };
+        const s = new TrmnlStalenessAlertState({ thresholdMs: 30 * MIN });
+        s.evaluate(bad, T0);
+        s.evaluate({ source: 'api', fetchedAt: T0 + 5 * MIN }, T0 + 5 * MIN);
+        assert(s.lastFailureAt === null, 'lastFailureAt is cleared by a healthy result');
+    }
+
     console.log('\nA failed send re-arms, at most 3 attempts per episode:');
     {
         const s = new TrmnlStalenessAlertState({ thresholdMs: 30 * MIN });

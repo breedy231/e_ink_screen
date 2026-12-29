@@ -1152,6 +1152,86 @@ async function main() {
         assertEquals((await quietly(() => good.getCalendarData()))._source, 'expired-cache', 'old good cache + failed fetch: expired-cache');
     }
 
+    // ---- Spec 89: cancelled events leave the calendar -------------------------
+    {
+        const ical = require('node-ical');
+        const service = makeService();
+        const vevent = (uid, lines) => ['BEGIN:VEVENT', `UID:${uid}`, 'DTSTAMP:20260101T000000Z', ...lines, 'END:VEVENT'].join('\r\n');
+        const chi = (stamp) => `;TZID=America/Chicago:${stamp}`;
+        // Parse a feed, expand it over today (2027-03-01) .. +8 days, map it; collect console.warn output.
+        const run = (...bodies) => {
+            const text = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//test//EN', ...bodies, 'END:VCALENDAR'].join('\r\n');
+            const vevents = Object.values(ical.sync.parseICS(text)).filter((e) => e.type === 'VEVENT');
+            const { windowStart, windowEnd } = service.expansionWindow(new Date(service.zonedMidnightMs('2027-03-01') + 3600 * 1000));
+            const warnings = [];
+            const realWarn = console.warn;
+            console.warn = (...args) => warnings.push(args.join(' '));
+            let events;
+            try { events = service.mapEvents(service.expandRecurring(vevents, windowStart, windowEnd)); } finally { console.warn = realWarn; }
+            return { events, warnings };
+        };
+        const timed = (uid, day, extra = []) => vevent(uid, [`DTSTART${chi(`${day}T090000`)}`, `DTEND${chi(`${day}T100000`)}`, 'SUMMARY:Standup', ...extra]);
+        const days = (events) => events.map((e) => e.start.slice(0, 10)).sort().join('|');
+
+        console.log('\nSpec 89 case 1: a single cancelled event is not listed, and no warning');
+        {
+            const { events, warnings } = run(timed('one@test', '20270302', ['STATUS:CANCELLED']));
+            assertEquals(events.length, 0, 'cancelled single event is left out');
+            assertEquals(warnings.length, 0, 'no warning for a cancelled event');
+            const lower = run(timed('two@test', '20270302', ['STATUS:cancelled']));
+            assertEquals(lower.events.length, 0, 'status in lower case is also left out');
+            const allDay = run(vevent('three@test', ['DTSTART;VALUE=DATE:20270302', 'DTEND;VALUE=DATE:20270303', 'SUMMARY:Off', 'STATUS:CANCELLED']));
+            assertEquals(allDay.events.length, 0, 'cancelled single all-day event is left out');
+        }
+
+        console.log('\nSpec 89 case 2: one cancelled day of a repeating timed event');
+        {
+            const master = vevent('daily@test', [`DTSTART${chi('20270302T090000')}`, `DTEND${chi('20270302T100000')}`, 'RRULE:FREQ=DAILY;COUNT=3', 'SUMMARY:Standup', 'STATUS:CONFIRMED']);
+            const cancelled = vevent('daily@test', [`RECURRENCE-ID${chi('20270303T090000')}`, `DTSTART${chi('20270303T090000')}`, `DTEND${chi('20270303T100000')}`, 'SUMMARY:Standup', 'STATUS:CANCELLED']);
+            const { events, warnings } = run(master, cancelled);
+            assertEquals(days(events), '2027-03-02|2027-03-04', 'days 1 and 3 are listed, day 2 is not');
+            assertEquals(warnings.length, 0, 'no warning');
+        }
+
+        console.log('\nSpec 89 case 3: one cancelled day of a repeating all-day event');
+        {
+            const master = vevent('trip@test', ['DTSTART;VALUE=DATE:20270302', 'DTEND;VALUE=DATE:20270303', 'RRULE:FREQ=DAILY;COUNT=3', 'SUMMARY:Remote day', 'STATUS:CONFIRMED']);
+            const cancelled = vevent('trip@test', ['RECURRENCE-ID;VALUE=DATE:20270303', 'DTSTART;VALUE=DATE:20270303', 'DTEND;VALUE=DATE:20270304', 'SUMMARY:Remote day', 'STATUS:CANCELLED']);
+            const { events, warnings } = run(master, cancelled);
+            assertEquals(events.map((e) => e.startDate).sort().join('|'), '2027-03-02|2027-03-04', 'days 1 and 3 are listed, day 2 is not');
+            assertEquals(warnings.length, 0, 'no warning');
+        }
+
+        console.log('\nSpec 89 case 4: a cancelled repeating master lists nothing');
+        {
+            const timedMaster = vevent('m1@test', [`DTSTART${chi('20270302T090000')}`, `DTEND${chi('20270302T100000')}`, 'RRULE:FREQ=DAILY;COUNT=3', 'SUMMARY:Standup', 'STATUS:CANCELLED']);
+            assertEquals(run(timedMaster).events.length, 0, 'timed repeat: nothing');
+            const allDayMaster = vevent('m2@test', ['DTSTART;VALUE=DATE:20270302', 'DTEND;VALUE=DATE:20270303', 'RRULE:FREQ=DAILY;COUNT=3', 'SUMMARY:Remote day', 'STATUS:CANCELLED']);
+            assertEquals(run(allDayMaster).events.length, 0, 'all-day repeat: nothing');
+        }
+
+        console.log('\nSpec 89 case 5: CONFIRMED, TENTATIVE and no status are listed; shape unchanged');
+        {
+            for (const [label, extra] of [['CONFIRMED', ['STATUS:CONFIRMED']], ['TENTATIVE', ['STATUS:TENTATIVE']], ['no status', []]]) {
+                const single = run(timed('s@test', '20270302', extra));
+                assertEquals(single.events.length, 1, `${label}: single event listed`);
+                const repeat = run(vevent('r@test', [`DTSTART${chi('20270302T090000')}`, `DTEND${chi('20270302T100000')}`, 'RRULE:FREQ=DAILY;COUNT=2', 'SUMMARY:Standup', ...extra]));
+                assertEquals(repeat.events.length, 2, `${label}: repeating event listed`);
+                const allDayRepeat = run(vevent('a@test', ['DTSTART;VALUE=DATE:20270302', 'DTEND;VALUE=DATE:20270303', 'RRULE:FREQ=DAILY;COUNT=2', 'SUMMARY:Off', ...extra]));
+                assertEquals(allDayRepeat.events.length, 2, `${label}: all-day repeating event listed`);
+            }
+            const [e] = run(timed('shape@test', '20270302', ['STATUS:CONFIRMED'])).events;
+            assertEquals(Object.keys(e).sort().join(','), 'allDay,end,start,summary', 'the stored event shape has no status field');
+        }
+
+        console.log('\nSpec 89 case 6: a cancelled master with a confirmed override still lists the override');
+        {
+            const master = vevent('mix@test', [`DTSTART${chi('20270302T090000')}`, `DTEND${chi('20270302T100000')}`, 'RRULE:FREQ=DAILY;COUNT=2', 'SUMMARY:Standup', 'STATUS:CANCELLED']);
+            const confirmed = vevent('mix@test', [`RECURRENCE-ID${chi('20270303T090000')}`, `DTSTART${chi('20270303T090000')}`, `DTEND${chi('20270303T100000')}`, 'SUMMARY:Standup', 'STATUS:CONFIRMED']);
+            assertEquals(days(run(master, confirmed).events), '2027-03-03', 'the override has its own status');
+        }
+    }
+
 }
 
 main().then(() => {

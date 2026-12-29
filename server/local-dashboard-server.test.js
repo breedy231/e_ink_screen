@@ -595,6 +595,47 @@ async function main() {
         assertEquals(await statsFor('/dashboard'), null, 'no battery param: no deviceStats');
     }
 
+    console.log('\nTest 6e: a stranger\'s battery is not drawn, and does not leave a drawn-on entry for the desk Kindle');
+    {
+        now = BASE;
+        config.TRMNL_MODE = 'off';
+        const s = makeServer();
+        const seen = [];
+        s.generateDashboardBuffer = async (layout, deviceStats) => { seen.push(deviceStats); return Buffer.from('png'); };
+
+        await get(s, '/dashboard?device=stranger&battery=3');
+        assertEquals(seen.length, 1, 'stranger: one render');
+        assertEquals(seen[0], null, 'stranger: renderer gets null');
+
+        await get(s, '/dashboard?battery=90');
+        assertEquals(seen.length, 2, 'desk Kindle after a stranger: a second render');
+        assertEquals(seen[1] && seen[1].battery.level, '90', 'desk Kindle: renderer gets level 90');
+
+        await get(s, '/dashboard?device=stranger');
+        await get(s, '/dashboard');
+        await get(s, '/dashboard?device=stranger&battery=3');
+        assertEquals(seen.length, 2, 'later stranger and no-battery calls are served from cache');
+
+        await get(s, '/dashboard?battery=49');
+        assertEquals(seen.length, 2, 'desk Kindle again: served from the entry drawn with stats');
+
+        // `constructor` is a valid device id but not an own key of the profiles.
+        const c = makeServer();
+        const cSeen = [];
+        c.generateDashboardBuffer = async (layout, deviceStats) => { cSeen.push(deviceStats); return Buffer.from('png'); };
+        await get(c, '/dashboard?device=constructor&battery=3');
+        assertEquals(cSeen[0], null, '?device=constructor: renderer gets null');
+        await get(c, '/dashboard?battery=90');
+        assertEquals(cSeen.length, 2, '?device=constructor then the desk Kindle: a second render');
+
+        // A device with a profile still gets its level drawn.
+        const k = makeServer();
+        let kSeen;
+        k.generateDashboardBuffer = async (layout, deviceStats) => { kSeen = deviceStats; return Buffer.from('png'); };
+        await get(k, '/dashboard?device=kitchen&battery=40');
+        assertEquals(kSeen && kSeen.battery.level, '40', '?device=kitchen: renderer gets level 40');
+    }
+
     console.log('\nTest 7: /dashboard render failure');
     {
         now = BASE;
