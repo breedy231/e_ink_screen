@@ -13,18 +13,36 @@
  */
 
 const MAX_ERROR_LENGTH = 200;
+// The address rule is very slow on a long run of letters, so look at only the
+// start of the message before any rule runs.
+const MAX_SCAN_LENGTH = 2000;
+
+// `Bearer <value>`: the value runs up to a space, quote, `&`, `,` or `;`.
+const BEARER_VALUE = /\bBearer\s+[^\s"'&,;]+/gi;
+// key / token / secret / password, also as the end of a longer name (the front
+// of the name is not matched, which keeps this fast), an optional quote, then
+// directly `=` or `:`, optional spaces and a value. A quoted value goes up to
+// its closing quote; any other up to a space, `&`, `,`, `;` or quote.
+const NAMED_VALUE = /((?:key|token|secret|password)["']?[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|["']?[^\s&,;"']+)/gi;
 
 /**
  * Only the message of an error, with every address (scheme://...) replaced by
- * `[url]`, cut to 200 characters. The result is shown on /health, and the
- * calendar address and API keys are secrets.
+ * `[url]` and every key-like value (`key=...`, `token: ...`, `Bearer ...`)
+ * replaced by `[hidden]`, cut to 200 characters. The result is shown on
+ * /health and in Discord, and the calendar address and API keys are secrets.
  */
 function safeErrorText(error) {
     let message = '';
     if (typeof error === 'string') message = error;
     else if (error && typeof error.message === 'string') message = error.message;
     if (message === '') message = 'unknown error';
-    return message.replace(/\w+:\/\/\S+/g, '[url]').slice(0, MAX_ERROR_LENGTH);
+    return message
+        .slice(0, MAX_SCAN_LENGTH)
+        .replace(/\w+:\/\/\S+/g, '[url]')
+        // Bearer first: otherwise `token: Bearer abc` would hide only `Bearer`.
+        .replace(BEARER_VALUE, 'Bearer [hidden]')
+        .replace(NAMED_VALUE, '$1[hidden]')
+        .slice(0, MAX_ERROR_LENGTH);
 }
 
 class FeedHealth {

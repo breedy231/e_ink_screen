@@ -5,7 +5,6 @@
 server/pokemon-service.js:108 raw sprite file name ignores spriteType, so switching pixel/artwork reuses the wrong raw file (and the optimized one)
 server/pokemon-service.js:~182 optimizeForEink builds a shell string for exec; execFile would let the 30s timeout kill Python itself, not just sh
 server/http-get.js redirect: an https-to-http downgrade is followed (only the configurable horoscope feed URL could hit it)
-server/feed-health.js:safeErrorText only strips scheme://... text; a bare key/token in an error message (e.g. a `key=...` fragment from a parser error in http-get.js:183) would reach /health and the feed-failing Discord alert
 server/feed-alert.js:29 says weather is asked once a night, but under TRMNL_MODE=only the native layouts are not rendered and there is no /api/weather route: check /health feeds.weather on the Pi; the weather MIN_FAILURES rule may never fire
 - server/local-dashboard-server.js:488 render health is one global record: a failed or good ?device=kitchen render counts against the v0 wall; spec 82's "Dashboard cannot draw" alert now fires on it too (a broken kitchen render alerts as if the v0 wall were down); decide per-device (needs Brendan).
 - server/feed-health.js:27 safeErrorText only hides scheme:// addresses; an error text with a bare host/path (no scheme) would reach /health.
