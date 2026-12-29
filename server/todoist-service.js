@@ -24,6 +24,21 @@ const WORK_PROJECT = 'Work';
 const WORK_START_HOUR = 9;   // Mon-Fri 9:00-17:00 Central shows only #Work
 const WORK_END_HOUR = 17;
 
+// A due value with a time and a trailing "Z" or "+hh:mm"/"-hh:mm" has a fixed zone.
+const ZONE_SUFFIX = /(Z|[+-]\d{2}:\d{2})$/;
+const ZONED_DUE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+
+const zoneFormatters = new Map();
+function zoneFormatter(timeZone) {
+    if (!zoneFormatters.has(timeZone)) {
+        zoneFormatters.set(timeZone, new Intl.DateTimeFormat('en-CA', {
+            timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit'
+        }));
+    }
+    return zoneFormatters.get(timeZone);
+}
+
 class TodoistService {
     constructor(options = {}) {
         this.apiToken = options.apiToken || config.TODOIST_API_TOKEN;
@@ -119,9 +134,15 @@ class TodoistService {
     }
 
     /**
-     * v1 folds any due time into `due.date` as a naive local datetime
-     * ("2026-09-14T22:30:00"); date-only tasks stay "2026-09-14". Format
-     * the clock time directly off the string — no Date/timezone round trip.
+     * v1 puts any due time in `due.date`, in one of three forms:
+     *   - "2026-09-14"                full-day, no time
+     *   - "2026-09-14T22:30:00"       floating: naive local time, shown as written
+     *   - "2026-09-14T22:30:00Z"      fixed time zone: stored in UTC (also
+     *     "...000000Z" and "+hh:mm"/"-hh:mm" offsets); converted to
+     *     config.TIMEZONE for the day, the clock time and the sort key.
+     * Floating and full-day values are read straight off the string; only a
+     * zoned value goes through Intl. A zoned value that does not parse has no
+     * day and no time.
      */
     formatDueTime(dueDate) {
         const timePart = this.dueClock(dueDate);
@@ -133,14 +154,51 @@ class TodoistService {
     }
 
     /**
+     * The local day ("2026-09-14") and 24-hour clock ("09:00") of a due value;
+     * clock is null for a full-day task. null when there is no usable date
+     * (not a non-empty string, or a zoned value that does not parse).
+     */
+    dueLocal(dueDate) {
+        if (typeof dueDate !== 'string' || !dueDate) return null;
+        if (!ZONE_SUFFIX.test(dueDate) || !dueDate.includes('T')) {
+            // full-day or floating: exactly the text, as before
+            const clock = dueDate.includes('T') ? dueDate.slice(11, 16) : null;
+            return { day: dueDate.slice(0, 10), clock: clock !== null && /^\d{2}:\d{2}/.test(clock) ? clock : null };
+        }
+        const m = ZONED_DUE.exec(dueDate);
+        if (!m) return null;
+        const [, y, mo, d, h, mi, s, off] = m;
+        const [Y, MO, D, H, MI, S] = [y, mo, d, h, mi, s || '0'].map(Number);
+        const utc = new Date(Date.UTC(Y, MO - 1, D, H, MI, S));
+        if (utc.getUTCFullYear() !== Y || utc.getUTCMonth() !== MO - 1 || utc.getUTCDate() !== D ||
+            H > 23 || MI > 59 || S > 59) return null;
+        let offsetMin = 0;
+        if (off !== 'Z') {
+            const oh = Number(off.slice(1, 3));
+            const om = Number(off.slice(4, 6));
+            if (oh > 23 || om > 59) return null;
+            offsetMin = (off[0] === '-' ? -1 : 1) * (oh * 60 + om);
+        }
+        const instant = new Date(utc.getTime() - offsetMin * 60000);
+        const p = {};
+        for (const part of zoneFormatter(config.TIMEZONE).formatToParts(instant)) p[part.type] = part.value;
+        return { day: `${p.year}-${p.month}-${p.day}`, clock: `${p.hour}:${p.minute}` };
+    }
+
+    /** The local day ("2026-09-14") of a due value, or null. Used for isOverdue. */
+    dueDay(dueDate) {
+        const local = this.dueLocal(dueDate);
+        return local ? local.day : null;
+    }
+
+    /**
      * The 24-hour clock time ("09:00") of a due datetime, or null for a
      * date-only task. Same validity rule as formatDueTime; used as the sort
      * key, because the display text ("9:00 AM") does not sort by the clock.
      */
     dueClock(dueDate) {
-        if (typeof dueDate !== 'string' || !dueDate.includes('T')) return null;
-        const timePart = dueDate.slice(11, 16);
-        return /^\d{2}:\d{2}/.test(timePart) ? timePart : null;
+        const local = this.dueLocal(dueDate);
+        return local ? local.clock : null;
     }
 
     /**
@@ -174,9 +232,7 @@ class TodoistService {
             .map(t => {
                 // Only a non-empty string is a usable date; anything else (number,
                 // object) is treated as "no due date" rather than rejecting the payload.
-                const dueDate = t.due && typeof t.due.date === 'string' && t.due.date
-                    ? t.due.date.slice(0, 10)
-                    : null;
+                const dueDate = this.dueDay(t.due && t.due.date);
                 return {
                     task: {
                         content: t.content,

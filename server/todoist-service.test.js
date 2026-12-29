@@ -105,6 +105,54 @@ async function runTests() {
         assert(keys.join(',') === 'content,isOverdue,priority,project,time', 'returned task keys unchanged (no sort key leaks)');
     }
 
+    console.log('\nFixed-zone due times (spec 87):');
+    {
+        const projects = [{ id: 'p1', name: 'Inbox' }];
+        const mk = (content, date, priority = 1) => ({ content, project_id: 'p1', priority, due: { date } });
+        const one = (date) => service.parseTasks({ tasks: [mk('x', date)], projects }, '2026-12-27', PERSONAL_TIME).tasks[0];
+
+        let t = one('2026-12-28T02:00:00Z');
+        assert(t.time === '8:00 PM' && t.isOverdue === false, 'Z value 02:00 UTC on the 28th -> 8:00 PM, not overdue');
+        t = one('2026-12-27T04:00:00.000000Z');
+        assert(t.time === '10:00 PM' && t.isOverdue === true, 'Z value 04:00 UTC on the 27th -> 10:00 PM on the 26th, overdue');
+        assert(one('2026-07-01T14:00:00Z').time === '9:00 AM', 'summer time: 14:00 UTC -> 9:00 AM CDT');
+        t = one('2026-12-27T20:00:00');
+        assert(t.time === '8:00 PM' && t.isOverdue === false, 'floating time is unchanged');
+        t = one('2026-12-27');
+        assert(t.time === null && t.isOverdue === false, 'date-only has no time');
+        let junk;
+        try { junk = one('garbageTgarbageZ'); } catch (e) { junk = null; }
+        assert(junk && junk.time === null && junk.isOverdue === false, 'garbageTgarbageZ -> no time, not overdue, no throw');
+
+        assert(one('2026-12-28T01:00:00+01:00').time === '6:00 PM', '+01:00 offset converts to Chicago (18:00 on the 27th)');
+        assert(one('2026-12-28T01:00:00+01:00').isOverdue === false, '+01:00 value lands on the 27th, not overdue');
+        assert(one('2026-12-27T20:00:00-06:00').time === '8:00 PM', '-06:00 offset equal to Chicago winter time is unchanged');
+        assert(one('2026-12-27T20:00:00-05:00').time === '7:00 PM', '-05:00 offset converts to Chicago winter time');
+        assert(one('2026-12-27T00:00:00Z').time === '6:00 PM', 'midnight UTC -> 6:00 PM previous day');
+        assert(one('2026-12-27T06:00:00Z').time === '12:00 AM', 'midnight Chicago shows 12:00 AM, not 24:00');
+        assert(one('2026-12-27T06:00:00Z').isOverdue === false, 'midnight Chicago on the 27th is today');
+        assert(one('2026-12-27T05:59:00Z').isOverdue === true, 'one minute before midnight Chicago is the 26th, overdue');
+        assert(one('2026-03-08T07:59:00Z').time === '1:59 AM' && one('2026-03-08T08:00:00Z').time === '3:00 AM', 'across the spring-forward gap');
+
+        for (const bad of ['2026-13-45T10:00:00Z', '2026-12-27T25:00:00Z', '2026-02-30T10:00:00Z', '2026-12-27T10:00:00+99:00',
+                           'TZ', '2026-12-27T:Z', '2026-12-27T10:00:00+05:77']) {
+            let r;
+            try { r = one(bad); } catch (e) { r = null; }
+            assert(r && r.time === null && r.isOverdue === false, `unparseable zone value ${JSON.stringify(bad)} -> no time, not overdue`);
+        }
+
+        // sort key and day use the converted value
+        const ordered = service.parseTasks({
+            tasks: [mk('late', '2026-12-28T03:00:00Z'), mk('early', '2026-12-28T01:00:00Z'), mk('floating mid', '2026-12-27T18:30:00')],
+            projects
+        }, '2026-12-27', PERSONAL_TIME).tasks.map(x => x.content).join(',');
+        assert(ordered === 'floating mid,early,late',
+            'sort uses the Chicago clock of Z values (18:30 floating, 19:00, 21:00)');
+
+        assert(service.formatDueTime('2026-12-28T02:00:00Z') === '8:00 PM', 'formatDueTime converts a Z value');
+        assert(service.formatDueTime('garbageTgarbageZ') === null, 'formatDueTime of a bad zone value -> null');
+    }
+
     console.log('\nParsing:');
     assert(personal.tasks[0].priority === 1, 'API priority 4 maps to display P1');
     const timed = personal.tasks.find(t => t.content === 'Dec LTCG true-up prep');
