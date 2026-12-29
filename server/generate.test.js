@@ -104,10 +104,17 @@ check(clockIndex < 0 || !('weatherData' in (enriched.components[clockIndex].conf
 
 // Fake "python" programs: the optimizer calls <bin> <script.py> <input> -o <output>,
 // so in a shell script $2 is the input file and $4 the output file.
-const TEMP_DIR = path.join(__dirname, '..', 'temp');
+// Every optimizeForEink call below gets its own folder (set in optimizerTests),
+// so another process writing to the repo's temp/ cannot fail the leftover checks.
+const SHARED_TEMP_DIR = path.join(__dirname, '..', 'temp');
+let ownTempDir = null;
+
+function filesIn(dir) {
+    return fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [];
+}
 
 function dashboardTempFiles() {
-    return fs.existsSync(TEMP_DIR) ? fs.readdirSync(TEMP_DIR).filter(f => f.startsWith('dashboard_')).sort() : [];
+    return filesIn(ownTempDir);
 }
 
 function processAlive(pid) {
@@ -141,7 +148,7 @@ async function runOptimizer(fakeDir, name, body, options) {
     const input = Buffer.from('original-bytes');
     const filesBefore = dashboardTempFiles();
     const started = Date.now();
-    const result = await within(5000, optimizeForEink(input, (msg, level = 'INFO') => logs.push({ msg, level }), { pythonBin: bin, ...options }), `optimizeForEink(${name})`);
+    const result = await within(5000, optimizeForEink(input, (msg, level = 'INFO') => logs.push({ msg, level }), { pythonBin: bin, tempDir: ownTempDir, ...options }), `optimizeForEink(${name})`);
     return {
         input,
         result,
@@ -153,6 +160,7 @@ async function runOptimizer(fakeDir, name, body, options) {
 
 async function optimizerTests() {
     const fakeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-python-'));
+    ownTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eink-temp-'));
     try {
         console.log('\nTest 8: optimizeForEink gives up on a stuck optimizer');
         const stuck = await runOptimizer(fakeDir, 'stuck.sh', 'exec sleep 30', { timeoutMs: 200 });
@@ -197,7 +205,7 @@ async function optimizerTests() {
         const filesBefore = dashboardTempFiles();
         const missingLogs = [];
         const missingInput = Buffer.from('original-bytes');
-        const missingResult = await optimizeForEink(missingInput, (msg, level = 'INFO') => missingLogs.push({ msg, level }), { pythonBin: path.join(fakeDir, 'no-such-program') });
+        const missingResult = await optimizeForEink(missingInput, (msg, level = 'INFO') => missingLogs.push({ msg, level }), { pythonBin: path.join(fakeDir, 'no-such-program'), tempDir: ownTempDir });
         check(missingResult === missingInput, 'original buffer');
         const errors = missingLogs.filter(l => l.level === 'ERROR');
         check(errors.length === 1 && errors[0].msg.startsWith('Python spawn error ('), 'the existing ERROR, once');
@@ -237,7 +245,7 @@ async function optimizerTests() {
         check(t.calls.length === 1 && t.calls[0].ok === false && t.calls[0].reason === 'empty output file', `exit 0, empty file -> not ok (${JSON.stringify(t.calls)})`);
 
         const missingCalls = [];
-        await optimizeForEink(Buffer.from('x'), () => {}, { pythonBin: path.join(fakeDir, 'no-such-program'), onResult: (r) => missingCalls.push(r) });
+        await optimizeForEink(Buffer.from('x'), () => {}, { pythonBin: path.join(fakeDir, 'no-such-program'), tempDir: ownTempDir, onResult: (r) => missingCalls.push(r) });
         await new Promise(r => setTimeout(r, 100));
         check(missingCalls.length === 1 && missingCalls[0].ok === false && missingCalls[0].reason === 'spawn error: ENOENT', `missing program -> spawn error, once (${JSON.stringify(missingCalls)})`);
 
@@ -245,14 +253,62 @@ async function optimizerTests() {
         const throwInput = Buffer.from('original-bytes');
         const throwBin = path.join(fakeDir, 'r-throw.sh');
         fs.writeFileSync(throwBin, '#!/bin/sh\ncp "$2" "$4"; printf y >> "$4"\n', { mode: 0o755 });
-        const throwResult = await within(5000, optimizeForEink(throwInput, (msg, level = 'INFO') => throwLogs.push({ msg, level }), { pythonBin: throwBin, onResult: () => { throw new Error('boom'); } }), 'onResult throws');
+        const throwResult = await within(5000, optimizeForEink(throwInput, (msg, level = 'INFO') => throwLogs.push({ msg, level }), { pythonBin: throwBin, tempDir: ownTempDir, onResult: () => { throw new Error('boom'); } }), 'onResult throws');
         check(throwResult.toString() === 'original-bytesy', 'a throwing onResult still resolves with the optimized buffer');
         check(throwLogs.length === 1 && throwLogs[0].level === 'WARN', 'the throw is logged as one WARN');
 
         const noCallback = await runOptimizer(fakeDir, 'r-none.sh', 'exit 1');
         check(noCallback.result === noCallback.input, 'no onResult given -> same as before');
+
+        console.log('\nTest 14: options.tempDir (spec 85)');
+        // The fake program records the paths it was given.
+        const argsFile = path.join(fakeDir, 'args.txt');
+        const recorded = await runOptimizer(fakeDir, 'rec.sh', `printf '%s\\n%s\\n' "$2" "$4" > "${argsFile}"\ncp "$2" "$4"`);
+        const [recIn, recOut] = fs.existsSync(argsFile) ? fs.readFileSync(argsFile, 'utf8').split('\n') : ['', ''];
+        check(path.dirname(recIn) === ownTempDir && path.dirname(recOut) === ownTempDir, `input and output paths are inside tempDir (${recIn}, ${recOut})`);
+        check(recorded.leftover.length === 0, 'tempDir is empty afterwards');
+
+        // A tempDir that does not exist yet is created.
+        const nested = path.join(ownTempDir, 'a', 'b');
+        const created = await runOptimizer(fakeDir, 'mk.sh', 'cp "$2" "$4"', { tempDir: nested });
+        check(created.result.toString() === 'original-bytes' && fs.existsSync(nested), 'a missing tempDir is created');
+        check(filesIn(nested).length === 0, 'the created folder holds no leftovers');
+
+        // Regression guard (writes a file into the real ../temp, removed in finally):
+        // a stray file there during a case must not matter. The leftover check only
+        // looks at ownTempDir; the write into the shared folder is deliberate.
+        const stray = path.join(SHARED_TEMP_DIR, `dashboard_stray_${process.pid}.png`);
+        fs.mkdirSync(SHARED_TEMP_DIR, { recursive: true });
+        try {
+            const strayRun = await runOptimizer(fakeDir, 'stray.sh', `: > "${stray}"\ncp "$2" "$4"`);
+            check(fs.existsSync(stray), 'the stray file really was written to ../temp');
+            check(strayRun.leftover.length === 0, 'a stray dashboard_x.png in ../temp is not a leftover');
+        } finally {
+            fs.rmSync(stray, { force: true });
+        }
+
+        // tempDir under a path that is a file: original buffer, one onResult, no rejection.
+        const aFile = path.join(fakeDir, 'a-file');
+        fs.writeFileSync(aFile, 'x');
+        const badCalls = [];
+        const badLogs = [];
+        const badInput = Buffer.from('original-bytes');
+        let badRejected = null;
+        const badResult = await within(5000, optimizeForEink(badInput, (msg, level = 'INFO') => badLogs.push({ msg, level }), { pythonBin: path.join(fakeDir, 'good.sh'), tempDir: path.join(aFile, 'sub'), onResult: (r) => badCalls.push(r) }), 'tempDir under a file').catch((e) => { badRejected = e; });
+        check(badRejected === null, `does not reject (${badRejected && badRejected.message})`);
+        check(badResult === badInput, 'resolves the original buffer');
+        check(badCalls.length === 1 && badCalls[0].ok === false && typeof badCalls[0].reason === 'string', `one onResult, not ok (${JSON.stringify(badCalls)})`);
+        check(badLogs.filter(l => l.level === 'ERROR').length === 1, 'one ERROR logged');
+
+        // No tempDir (or an empty one): the optimizer still works with the default folder.
+        // Not asserted: what is left in ../temp, because another process may use it.
+        const defaultRun = await within(5000, optimizeForEink(Buffer.from('q'), () => {}, { pythonBin: path.join(fakeDir, 'good.sh') }), 'default tempDir');
+        check(defaultRun.toString() === 'qx', 'no tempDir -> still works');
+        const emptyRun = await within(5000, optimizeForEink(Buffer.from('q'), () => {}, { pythonBin: path.join(fakeDir, 'good.sh'), tempDir: '' }), 'empty tempDir');
+        check(emptyRun.toString() === 'qx', 'empty tempDir -> falls back to the default');
     } finally {
         fs.rmSync(fakeDir, { recursive: true, force: true });
+        fs.rmSync(ownTempDir, { recursive: true, force: true });
     }
 }
 

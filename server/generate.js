@@ -213,15 +213,20 @@ function failureReason(code, signal, stderr) {
  * longer than `timeoutMs` — a slightly-less-crisp dashboard beats no
  * dashboard, and the Kindle's fetch has no timeout of its own.
  *
- * options: { timeoutMs = 30000, pythonBin = config.PYTHON_BIN, onResult }
+ * options: { timeoutMs = 30000, pythonBin = config.PYTHON_BIN, onResult,
+ *             tempDir = <repo>/temp }
+ *
+ * `tempDir` is where the input and output PNGs go (created if missing;
+ * a relative path is resolved against the working directory). Tests pass
+ * their own folder so they do not share `temp/` with other processes.
  *
  * `onResult({ ok, reason })` is called exactly once per call, when the promise
  * settles, so a caller (the /health `optimizer` block) can tell a real
  * optimization from a fallback. `reason` is only set when `ok` is false:
  * `timed out`, `exit code N: <last stderr line>`, `spawn error: <code>`,
  * `no output file`, `empty output file`, or the error message when
- * writing the input or reading the output fails. A throw from `onResult`
- * is caught: it never stops the render.
+ * creating `tempDir`, writing the input or reading the output fails.
+ * A throw from `onResult` is caught: it never stops the render.
  */
 function optimizeForEink(imageBuffer, log = console.log, options = {}) {
     const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 30000;
@@ -229,10 +234,9 @@ function optimizeForEink(imageBuffer, log = console.log, options = {}) {
     const onResult = typeof options.onResult === 'function' ? options.onResult : null;
 
     return new Promise((resolve) => {
-        const tempDir = path.join(__dirname, '..', 'temp');
-        if (!fs.existsSync(tempDir)) {
-            fs.mkdirSync(tempDir, { recursive: true });
-        }
+        const tempDir = typeof options.tempDir === 'string' && options.tempDir !== ''
+            ? path.resolve(options.tempDir)
+            : path.join(__dirname, '..', 'temp');
 
         const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const tempInput = path.join(tempDir, `dashboard_${stamp}.png`);
@@ -265,6 +269,11 @@ function optimizeForEink(imageBuffer, log = console.log, options = {}) {
         };
 
         try {
+            // Inside the try: a folder that cannot be made (a parent is a file,
+            // no permission) falls back to the original image, it never rejects.
+            if (!fs.existsSync(tempDir)) {
+                fs.mkdirSync(tempDir, { recursive: true });
+            }
             fs.writeFileSync(tempInput, imageBuffer);
 
             const pythonScript = path.join(__dirname, 'optimize-for-eink.py');
