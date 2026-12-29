@@ -124,13 +124,23 @@ class TodoistService {
      * the clock time directly off the string — no Date/timezone round trip.
      */
     formatDueTime(dueDate) {
-        if (typeof dueDate !== 'string' || !dueDate.includes('T')) return null;
-        const timePart = dueDate.slice(11, 16);
-        if (!/^\d{2}:\d{2}/.test(timePart)) return null;
+        const timePart = this.dueClock(dueDate);
+        if (timePart === null) return null;
         const [h, m] = timePart.split(':').map(Number);
         const suffix = h >= 12 ? 'PM' : 'AM';
         const hour12 = h % 12 === 0 ? 12 : h % 12;
         return `${hour12}:${String(m).padStart(2, '0')} ${suffix}`;
+    }
+
+    /**
+     * The 24-hour clock time ("09:00") of a due datetime, or null for a
+     * date-only task. Same validity rule as formatDueTime; used as the sort
+     * key, because the display text ("9:00 AM") does not sort by the clock.
+     */
+    dueClock(dueDate) {
+        if (typeof dueDate !== 'string' || !dueDate.includes('T')) return null;
+        const timePart = dueDate.slice(11, 16);
+        return /^\d{2}:\d{2}/.test(timePart) ? timePart : null;
     }
 
     /**
@@ -168,19 +178,24 @@ class TodoistService {
                     ? t.due.date.slice(0, 10)
                     : null;
                 return {
-                    content: t.content,
-                    project: projectNames[t.project_id] || null,
-                    priority: 5 - (t.priority || 1),   // API 4..1 -> display P1..P4
-                    time: this.formatDueTime(t.due && t.due.date),
-                    isOverdue: dueDate !== null && dueDate < today
+                    task: {
+                        content: t.content,
+                        project: projectNames[t.project_id] || null,
+                        priority: 5 - (t.priority || 1),   // API 4..1 -> display P1..P4
+                        time: this.formatDueTime(t.due && t.due.date),
+                        isOverdue: dueDate !== null && dueDate < today
+                    },
+                    clock: this.dueClock(t.due && t.due.date)   // sort key only, not returned
                 };
             })
-            .filter(t => workHours ? t.project === WORK_PROJECT : t.project !== WORK_PROJECT)
+            .filter(e => workHours ? e.task.project === WORK_PROJECT : e.task.project !== WORK_PROJECT)
             .sort((a, b) =>
-                Number(b.isOverdue) - Number(a.isOverdue) ||
-                a.priority - b.priority ||
-                String(a.time || '￿').localeCompare(String(b.time || '￿'))
-            );
+                Number(b.task.isOverdue) - Number(a.task.isOverdue) ||
+                a.task.priority - b.task.priority ||
+                // "HH:MM" strings sort as clock times; no time goes last
+                (a.clock === b.clock ? 0 : a.clock === null ? 1 : b.clock === null ? -1 : (a.clock < b.clock ? -1 : 1))
+            )
+            .map(e => e.task);
 
         return {
             context: workHours ? 'work' : 'personal',

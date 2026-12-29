@@ -61,6 +61,50 @@ async function runTests() {
     assert(personal.tasks[0].isOverdue && personal.tasks[1].isOverdue, 'overdue tasks sort first');
     assert(personal.tasks[0].content === 'Pay water bill', 'higher-priority overdue task first');
 
+    console.log('\nClock-time order (spec 86):');
+    {
+        const projects = [{ id: 'p1', name: 'Inbox' }];
+        const mk = (content, date, priority = 1) => ({ content, project_id: 'p1', priority, due: { date } });
+        const order = (tasks) => service.parseTasks({ tasks, projects }, '2026-09-12', PERSONAL_TIME)
+            .tasks.map(t => t.content);
+
+        assert(
+            order([
+                mk('1pm', '2026-09-12T13:00:00'), mk('10am', '2026-09-12T10:00:00'),
+                mk('9am', '2026-09-12T09:00:00'), mk('dateonly', '2026-09-12')
+            ]).join(',') === '9am,10am,1pm,dateonly',
+            '13:00, 10:00, 09:00, date only -> 09:00, 10:00, 13:00, date only'
+        );
+        assert(
+            order([
+                mk('noon', '2026-09-12T12:00:00'), mk('half past midnight', '2026-09-12T00:30:00'),
+                mk('11:59', '2026-09-12T11:59:00')
+            ]).join(',') === 'half past midnight,11:59,noon',
+            '12:00, 00:30, 11:59 -> 00:30, 11:59, 12:00 (AM/PM text order would differ)'
+        );
+        assert(
+            order([
+                mk('p2 early', '2026-09-12T08:00:00', 3), mk('p1 late', '2026-09-12T17:00:00', 4)
+            ]).join(',') === 'p1 late,p2 early',
+            'priority still beats time'
+        );
+        assert(
+            order([
+                mk('overdue late', '2026-09-10T23:00:00'), mk('today early', '2026-09-12T06:00:00')
+            ]).join(',') === 'overdue late,today early',
+            'overdue still beats time'
+        );
+
+        const many = Array.from({ length: 12 }, (_, i) => mk(`t${i}`, `2026-09-12T${String(10 + i % 10).padStart(2, '0')}:00:00`));
+        many.push(mk('earliest', '2026-09-12T06:15:00'));
+        const cappedByTime = service.parseTasks({ tasks: many, projects }, '2026-09-12', PERSONAL_TIME);
+        assert(cappedByTime.tasks.length === 12 && cappedByTime.counts.total === 13, '13 tasks -> 12 returned');
+        assert(cappedByTime.tasks[0].content === 'earliest', 'the earliest task, listed last, is in the 12 (and first)');
+
+        const keys = Object.keys(service.parseTasks({ tasks: [mk('x', '2026-09-12T09:00:00')], projects }, '2026-09-12', PERSONAL_TIME).tasks[0]).sort();
+        assert(keys.join(',') === 'content,isOverdue,priority,project,time', 'returned task keys unchanged (no sort key leaks)');
+    }
+
     console.log('\nParsing:');
     assert(personal.tasks[0].priority === 1, 'API priority 4 maps to display P1');
     const timed = personal.tasks.find(t => t.content === 'Dec LTCG true-up prep');
