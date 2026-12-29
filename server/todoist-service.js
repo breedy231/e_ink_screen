@@ -39,6 +39,30 @@ function zoneFormatter(timeZone) {
     return zoneFormatters.get(timeZone);
 }
 
+// Todoist task text is Markdown; the wall shows plain text. Every pattern is
+// linear on long input: no nested repeats, and each scan stops at the next
+// delimiter it cannot contain (brackets/parens/whitespace in a link, the
+// mark character in a span), so a start position never rescans far.
+const MD_LINK = /\[([^[\]]*)\]\(([^()\s]*)\)/g;       // [text](address) -> text
+const MD_BOLD = /\*\*(?!\s)([^*]+?)(?<!\s)\*\*/g;     // **text** -> text
+const MD_STRIKE = /~~(?!\s)([^~]+?)(?<!\s)~~/g;       // ~~text~~ -> text
+const MD_CODE = /`([^`]+)`/g;                         // `text` -> text
+
+/**
+ * Task text without its Markdown marks. Single `*` and `_` are left alone
+ * (file names, "2 * 3"), as is an address that holds parentheses. A non-string
+ * is returned as it is; a result that is blank returns the original text.
+ */
+function plainText(text) {
+    if (typeof text !== 'string') return text;
+    const out = text
+        .replace(MD_LINK, '$1')
+        .replace(MD_BOLD, '$1')
+        .replace(MD_STRIKE, '$1')
+        .replace(MD_CODE, '$1');
+    return out.trim() === '' ? text : out;
+}
+
 class TodoistService {
     constructor(options = {}) {
         this.apiToken = options.apiToken || config.TODOIST_API_TOKEN;
@@ -235,7 +259,7 @@ class TodoistService {
                 const dueDate = this.dueDay(t.due && t.due.date);
                 return {
                     task: {
-                        content: t.content,
+                        content: plainText(t.content),
                         project: projectNames[t.project_id] || null,
                         priority: 5 - (t.priority || 1),   // API 4..1 -> display P1..P4
                         time: this.formatDueTime(t.due && t.due.date),
@@ -279,5 +303,7 @@ class TodoistService {
         return { ...this.parseTasks(fixture, fixture._todayIso), source: 'fixture', _timestamp: Date.now() };
     }
 }
+
+TodoistService.plainText = plainText;
 
 module.exports = TodoistService;

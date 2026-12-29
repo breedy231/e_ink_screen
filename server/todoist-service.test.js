@@ -519,6 +519,60 @@ async function runTests() {
         assert(!fs.existsSync(`${path.join(dir, 'todoist_cache.json')}.tmp`), 'no temp file left behind');
     }
 
+    console.log('\nPlain-text task names (Markdown marks removed):');
+    {
+        const plain = TodoistService.plainText;
+        assert(typeof plain === 'function', 'TodoistService.plainText is exposed');
+        const same = (s) => plain(s) === s;
+        assert(plain('[Pay bill](https://example.com/a) **now**') === 'Pay bill now', 'link and bold');
+        assert(plain('[a](u) and [b](u)') === 'a and b', 'two links');
+        assert(plain('~~old~~ task') === 'old task', 'strikethrough');
+        assert(plain('run `make test` now') === 'run make test now', 'code');
+        assert(plain('[**a**](u)') === 'a', 'bold inside a link text');
+        assert(plain('**[a](u)**') === 'a', 'link inside bold');
+        assert(plain('[a](u) $1 $& done') === 'a $1 $& done', 'dollar signs stay literal');
+        assert(same('fix my_file_name, 2 * 3'), 'single * and _ untouched');
+        assert(same('[draft] (later)'), 'brackets with a gap untouched');
+        assert(same('****'), '**** untouched');
+        assert(same('[](u)'), 'blank result keeps the original');
+        assert(same('** **'), 'bold marks around only a space keep the original');
+        assert(same('2 ** 3 ** 4'), 'spaced ** pair is not bold');
+        assert(same(''), 'empty string unchanged');
+        assert(plain(null) === null && plain(undefined) === undefined && plain(5) === 5, 'non-strings pass through');
+        const obj = {};
+        assert(plain(obj) === obj, 'object passes through');
+
+        const hostile = {
+            '100,000 [': '['.repeat(100000),
+            '[a]( x25000': '[a](' .repeat(25000),
+            '[a](u x25000': '[a](u '.repeat(25000),
+            '** x50000': '**'.repeat(50000),
+            '**a x30000': '**a '.repeat(30000),
+            '**a* x30000': '**a*'.repeat(30000),
+            '~~a x30000': '~~a '.repeat(30000),
+            '`a x50000': '`a'.repeat(50000),
+            '[a] ( x25000': '[a] ('.repeat(25000)
+        };
+        for (const [name, input] of Object.entries(hostile)) {
+            const t0 = Date.now();
+            const out = plain(input);
+            const ms = Date.now() - t0;
+            assert(typeof out === 'string' && ms < 1000, `hostile input ${name} returns within 1 s (${ms} ms)`);
+        }
+
+        const parsed = service.parseTasks({
+            tasks: [
+                { content: '[Pay bill](https://example.com/a) **now**', project_id: 'p1', priority: 1 },
+                { content: 42, project_id: 'p1', priority: 1 },
+                { content: '', project_id: 'p1', priority: 1 }
+            ],
+            projects: [{ id: 'p1', name: 'Home' }]
+        }, '2026-09-12', PERSONAL_TIME);
+        assert(parsed.tasks[0].content === 'Pay bill now', 'parseTasks applies it to content');
+        assert(parsed.tasks[1].content === 42, 'parseTasks leaves non-string content');
+        assert(parsed.tasks[2].content === '', 'parseTasks leaves empty content');
+    }
+
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     if (testsFailed > 0) process.exit(1);
 }
