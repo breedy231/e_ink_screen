@@ -61,6 +61,98 @@ async function runTests() {
     assert(personal.tasks[0].isOverdue && personal.tasks[1].isOverdue, 'overdue tasks sort first');
     assert(personal.tasks[0].content === 'Pay water bill', 'higher-priority overdue task first');
 
+    console.log('\nClock-time order (spec 86):');
+    {
+        const projects = [{ id: 'p1', name: 'Inbox' }];
+        const mk = (content, date, priority = 1) => ({ content, project_id: 'p1', priority, due: { date } });
+        const order = (tasks) => service.parseTasks({ tasks, projects }, '2026-09-12', PERSONAL_TIME)
+            .tasks.map(t => t.content);
+
+        assert(
+            order([
+                mk('1pm', '2026-09-12T13:00:00'), mk('10am', '2026-09-12T10:00:00'),
+                mk('9am', '2026-09-12T09:00:00'), mk('dateonly', '2026-09-12')
+            ]).join(',') === '9am,10am,1pm,dateonly',
+            '13:00, 10:00, 09:00, date only -> 09:00, 10:00, 13:00, date only'
+        );
+        assert(
+            order([
+                mk('noon', '2026-09-12T12:00:00'), mk('half past midnight', '2026-09-12T00:30:00'),
+                mk('11:59', '2026-09-12T11:59:00')
+            ]).join(',') === 'half past midnight,11:59,noon',
+            '12:00, 00:30, 11:59 -> 00:30, 11:59, 12:00 (AM/PM text order would differ)'
+        );
+        assert(
+            order([
+                mk('p2 early', '2026-09-12T08:00:00', 3), mk('p1 late', '2026-09-12T17:00:00', 4)
+            ]).join(',') === 'p1 late,p2 early',
+            'priority still beats time'
+        );
+        assert(
+            order([
+                mk('overdue late', '2026-09-10T23:00:00'), mk('today early', '2026-09-12T06:00:00')
+            ]).join(',') === 'overdue late,today early',
+            'overdue still beats time'
+        );
+
+        const many = Array.from({ length: 12 }, (_, i) => mk(`t${i}`, `2026-09-12T${String(10 + i % 10).padStart(2, '0')}:00:00`));
+        many.push(mk('earliest', '2026-09-12T06:15:00'));
+        const cappedByTime = service.parseTasks({ tasks: many, projects }, '2026-09-12', PERSONAL_TIME);
+        assert(cappedByTime.tasks.length === 12 && cappedByTime.counts.total === 13, '13 tasks -> 12 returned');
+        assert(cappedByTime.tasks[0].content === 'earliest', 'the earliest task, listed last, is in the 12 (and first)');
+
+        const keys = Object.keys(service.parseTasks({ tasks: [mk('x', '2026-09-12T09:00:00')], projects }, '2026-09-12', PERSONAL_TIME).tasks[0]).sort();
+        assert(keys.join(',') === 'content,isOverdue,priority,project,time', 'returned task keys unchanged (no sort key leaks)');
+    }
+
+    console.log('\nFixed-zone due times (spec 87):');
+    {
+        const projects = [{ id: 'p1', name: 'Inbox' }];
+        const mk = (content, date, priority = 1) => ({ content, project_id: 'p1', priority, due: { date } });
+        const one = (date) => service.parseTasks({ tasks: [mk('x', date)], projects }, '2026-12-27', PERSONAL_TIME).tasks[0];
+
+        let t = one('2026-12-28T02:00:00Z');
+        assert(t.time === '8:00 PM' && t.isOverdue === false, 'Z value 02:00 UTC on the 28th -> 8:00 PM, not overdue');
+        t = one('2026-12-27T04:00:00.000000Z');
+        assert(t.time === '10:00 PM' && t.isOverdue === true, 'Z value 04:00 UTC on the 27th -> 10:00 PM on the 26th, overdue');
+        assert(one('2026-07-01T14:00:00Z').time === '9:00 AM', 'summer time: 14:00 UTC -> 9:00 AM CDT');
+        t = one('2026-12-27T20:00:00');
+        assert(t.time === '8:00 PM' && t.isOverdue === false, 'floating time is unchanged');
+        t = one('2026-12-27');
+        assert(t.time === null && t.isOverdue === false, 'date-only has no time');
+        let junk;
+        try { junk = one('garbageTgarbageZ'); } catch (e) { junk = null; }
+        assert(junk && junk.time === null && junk.isOverdue === false, 'garbageTgarbageZ -> no time, not overdue, no throw');
+
+        assert(one('2026-12-28T01:00:00+01:00').time === '6:00 PM', '+01:00 offset converts to Chicago (18:00 on the 27th)');
+        assert(one('2026-12-28T01:00:00+01:00').isOverdue === false, '+01:00 value lands on the 27th, not overdue');
+        assert(one('2026-12-27T20:00:00-06:00').time === '8:00 PM', '-06:00 offset equal to Chicago winter time is unchanged');
+        assert(one('2026-12-27T20:00:00-05:00').time === '7:00 PM', '-05:00 offset converts to Chicago winter time');
+        assert(one('2026-12-27T00:00:00Z').time === '6:00 PM', 'midnight UTC -> 6:00 PM previous day');
+        assert(one('2026-12-27T06:00:00Z').time === '12:00 AM', 'midnight Chicago shows 12:00 AM, not 24:00');
+        assert(one('2026-12-27T06:00:00Z').isOverdue === false, 'midnight Chicago on the 27th is today');
+        assert(one('2026-12-27T05:59:00Z').isOverdue === true, 'one minute before midnight Chicago is the 26th, overdue');
+        assert(one('2026-03-08T07:59:00Z').time === '1:59 AM' && one('2026-03-08T08:00:00Z').time === '3:00 AM', 'across the spring-forward gap');
+
+        for (const bad of ['2026-13-45T10:00:00Z', '2026-12-27T25:00:00Z', '2026-02-30T10:00:00Z', '2026-12-27T10:00:00+99:00',
+                           'TZ', '2026-12-27T:Z', '2026-12-27T10:00:00+05:77']) {
+            let r;
+            try { r = one(bad); } catch (e) { r = null; }
+            assert(r && r.time === null && r.isOverdue === false, `unparseable zone value ${JSON.stringify(bad)} -> no time, not overdue`);
+        }
+
+        // sort key and day use the converted value
+        const ordered = service.parseTasks({
+            tasks: [mk('late', '2026-12-28T03:00:00Z'), mk('early', '2026-12-28T01:00:00Z'), mk('floating mid', '2026-12-27T18:30:00')],
+            projects
+        }, '2026-12-27', PERSONAL_TIME).tasks.map(x => x.content).join(',');
+        assert(ordered === 'floating mid,early,late',
+            'sort uses the Chicago clock of Z values (18:30 floating, 19:00, 21:00)');
+
+        assert(service.formatDueTime('2026-12-28T02:00:00Z') === '8:00 PM', 'formatDueTime converts a Z value');
+        assert(service.formatDueTime('garbageTgarbageZ') === null, 'formatDueTime of a bad zone value -> null');
+    }
+
     console.log('\nParsing:');
     assert(personal.tasks[0].priority === 1, 'API priority 4 maps to display P1');
     const timed = personal.tasks.find(t => t.content === 'Dec LTCG true-up prep');
@@ -425,6 +517,60 @@ async function runTests() {
         assert(three.every(x => x.source === 'api'), 'all 3 calls get the live result');
         assert(new Set(three).size === 3, 'each call gets its own result object');
         assert(!fs.existsSync(`${path.join(dir, 'todoist_cache.json')}.tmp`), 'no temp file left behind');
+    }
+
+    console.log('\nPlain-text task names (Markdown marks removed):');
+    {
+        const plain = TodoistService.plainText;
+        assert(typeof plain === 'function', 'TodoistService.plainText is exposed');
+        const same = (s) => plain(s) === s;
+        assert(plain('[Pay bill](https://example.com/a) **now**') === 'Pay bill now', 'link and bold');
+        assert(plain('[a](u) and [b](u)') === 'a and b', 'two links');
+        assert(plain('~~old~~ task') === 'old task', 'strikethrough');
+        assert(plain('run `make test` now') === 'run make test now', 'code');
+        assert(plain('[**a**](u)') === 'a', 'bold inside a link text');
+        assert(plain('**[a](u)**') === 'a', 'link inside bold');
+        assert(plain('[a](u) $1 $& done') === 'a $1 $& done', 'dollar signs stay literal');
+        assert(same('fix my_file_name, 2 * 3'), 'single * and _ untouched');
+        assert(same('[draft] (later)'), 'brackets with a gap untouched');
+        assert(same('****'), '**** untouched');
+        assert(same('[](u)'), 'blank result keeps the original');
+        assert(same('** **'), 'bold marks around only a space keep the original');
+        assert(same('2 ** 3 ** 4'), 'spaced ** pair is not bold');
+        assert(same(''), 'empty string unchanged');
+        assert(plain(null) === null && plain(undefined) === undefined && plain(5) === 5, 'non-strings pass through');
+        const obj = {};
+        assert(plain(obj) === obj, 'object passes through');
+
+        const hostile = {
+            '100,000 [': '['.repeat(100000),
+            '[a]( x25000': '[a](' .repeat(25000),
+            '[a](u x25000': '[a](u '.repeat(25000),
+            '** x50000': '**'.repeat(50000),
+            '**a x30000': '**a '.repeat(30000),
+            '**a* x30000': '**a*'.repeat(30000),
+            '~~a x30000': '~~a '.repeat(30000),
+            '`a x50000': '`a'.repeat(50000),
+            '[a] ( x25000': '[a] ('.repeat(25000)
+        };
+        for (const [name, input] of Object.entries(hostile)) {
+            const t0 = Date.now();
+            const out = plain(input);
+            const ms = Date.now() - t0;
+            assert(typeof out === 'string' && ms < 1000, `hostile input ${name} returns within 1 s (${ms} ms)`);
+        }
+
+        const parsed = service.parseTasks({
+            tasks: [
+                { content: '[Pay bill](https://example.com/a) **now**', project_id: 'p1', priority: 1 },
+                { content: 42, project_id: 'p1', priority: 1 },
+                { content: '', project_id: 'p1', priority: 1 }
+            ],
+            projects: [{ id: 'p1', name: 'Home' }]
+        }, '2026-09-12', PERSONAL_TIME);
+        assert(parsed.tasks[0].content === 'Pay bill now', 'parseTasks applies it to content');
+        assert(parsed.tasks[1].content === 42, 'parseTasks leaves non-string content');
+        assert(parsed.tasks[2].content === '', 'parseTasks leaves empty content');
     }
 
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);

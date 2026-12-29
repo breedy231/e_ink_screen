@@ -5,7 +5,7 @@
  * Run with: node server/feed-health.test.js
  */
 
-const { FeedHealth, reporterFor } = require('./feed-health');
+const { FeedHealth, reporterFor, safeErrorText } = require('./feed-health');
 
 let testsPassed = 0;
 let testsFailed = 0;
@@ -198,6 +198,43 @@ function runTests() {
         assert(reporterFor(null, 'x') === undefined && reporterFor(undefined, 'x') === undefined, 'no tracker, no reporter');
         reporterFor(h, 'rss')({ outcome: 'ok' });
         assert(h.get('rss').state === 'ok', 'a reporter reports under its name');
+    }
+
+    console.log('\nsafeErrorText:');
+    {
+        const t = (msg) => safeErrorText(new Error(msg));
+        let r = t('bad key=abc123&x=1');
+        assert(!r.includes('abc123') && r.includes('key=') && r.includes('&x=1'), 'key=value hides the value, keeps the rest');
+        r = t('TODOIST_API_TOKEN=abc failed');
+        assert(!r.includes('abc') && r.includes('TODOIST_API_TOKEN='), 'a longer name ending in TOKEN');
+        r = t('Access-Token: abc');
+        assert(!r.includes('abc') && r.includes('Access-Token:'), 'a header style name, colon and space');
+        r = t('body {"token":"abc def"} end');
+        assert(!r.includes('abc') && !r.includes('def') && r.includes('end'), 'a quoted value goes up to its closing quote');
+        r = t("password='abc def' next");
+        assert(!r.includes('abc') && !r.includes('def') && r.includes('next'), 'single quotes too');
+        r = t('key="ab\\"cd" x');
+        assert(!r.includes('cd') && r.includes(' x'), 'an escaped quote does not end a quoted value');
+        r = t('SECRET=abc;Path=/');
+        assert(!r.includes('abc') && r.includes('Path=/'), 'a value ends at ;');
+        r = t('Bearer abc.def');
+        assert(!r.includes('abc.def') && r.includes('Bearer [hidden]'), 'Bearer value hidden');
+        r = t('token: Bearer abc.def');
+        assert(!r.includes('abc') && !r.includes('def'), 'token: Bearer value hides the whole value');
+        r = t('bad key=abc123 token: zzz Bearer qqq');
+        assert(!/abc123|zzz|qqq/.test(r), 'the reproduction from the spec');
+        for (const msg of [
+            "Unexpected token '<' at position 0",
+            'Unexpected token : in JSON at position 5',
+            'request failed: ECONNRESET',
+            'returned HTTP 503',
+        ]) assert(t(msg) === msg, `unchanged: ${msg}`);
+        assert(t('http://host/x?key=abc').includes('[url]') && !t('http://host/x?key=abc').includes('abc'), 'the address rule still works');
+        assert(t('x'.repeat(500)).length === 200, 'a 500 character message is cut to 200');
+        const started = Date.now();
+        const long = t('a'.repeat(400000));
+        assert(long.length === 200 && Date.now() - started < 1000, '400,000 letters: 200 characters within 1 s');
+        assert(safeErrorText(null) === 'unknown error' && safeErrorText('key=abc') === 'key=[hidden]', 'strings and empty input');
     }
 
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
