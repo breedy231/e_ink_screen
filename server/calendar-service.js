@@ -151,7 +151,8 @@ class CalendarService {
      * change), drops EXDATE dates, applies RECURRENCE-ID overrides (an edited
      * instance replaces the generated one, may move to another day, and an
      * override that matches no generated occurrence still counts) and keeps
-     * the master's duration.
+     * the master's duration. Each instance gets `status` from inst.event (the
+     * override when there is one, else the master) so mapEvents can drop cancelled days.
      *
      * - Events without an RRULE pass through as the same object, in or out of
      *   the window.
@@ -195,7 +196,7 @@ class CalendarService {
                 }
                 for (const inst of instances) {
                     // Drop the repeat data, keep the rest (uid, datetype, ...).
-                    const instance = { ...e, summary: inst.summary, start: inst.start, end: inst.end };
+                    const instance = { ...e, summary: inst.summary, start: inst.start, end: inst.end, status: inst.event?.status };
                     delete instance.rrule;
                     delete instance.exdate;
                     delete instance.recurrences;
@@ -264,7 +265,7 @@ class CalendarService {
             }
             if (!(startKey < endKey && instEndKey > todayKey)) continue;
 
-            const instance = { ...e, summary: inst.summary, start: midnightOf(startKey), end: midnightOf(instEndKey) };
+            const instance = { ...e, summary: inst.summary, start: midnightOf(startKey), end: midnightOf(instEndKey), status: inst.event?.status };
             delete instance.rrule;
             delete instance.exdate;
             delete instance.recurrences;
@@ -275,6 +276,7 @@ class CalendarService {
 
     /**
      * Pure: node-ical VEVENTs -> the shape stored in the cache file.
+     * Events with STATUS:CANCELLED (any case) are left out; status is not stored.
      *
      * An all-day event is a DATE, not a moment. node-ical hands back local
      * midnight of THIS process's time zone, which toISOString() turns into an
@@ -288,6 +290,9 @@ class CalendarService {
         let noStart = 0;
         let unreadable = 0;
         for (const e of vevents) {
+            // A cancelled event (or one cancelled day of a repeat, whose instance
+            // carries the override's status) is gone, not skipped: no count, no warning.
+            if (typeof e?.status === 'string' && e.status.toUpperCase() === 'CANCELLED') continue;
             try {
                 const event = this.mapEvent(e);
                 if (event === null) noStart++;
