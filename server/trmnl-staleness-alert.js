@@ -10,13 +10,16 @@
  * Evaluated on each Kindle poll (resolveLayout), so there is no timer and
  * no active-hours math here — polls only happen during active hours.
  *
- * The threshold is measured from the first failing poll of the episode,
- * NOT from the cached screen's fetchedAt. Nothing fetches overnight, so the
- * first morning poll always finds a ~9h-old cache; when that render is slow
- * (trmnl-service.js lets it finish in the background and serves the expired
- * cache meanwhile) the old fetchedAt anchor alerted "stale for 555 min" every
- * morning. Cost: a service restart mid-outage restarts the clock, delaying
- * the alert by one threshold. staleMinutes still reports the screen's age.
+ * The threshold is measured from the first failing poll of the current run
+ * of failures, NOT from the cached screen's fetchedAt. A run restarts after
+ * a gap of more than maxGapMs between two failing polls: that is the night.
+ * Nothing fetches overnight, so the first morning poll always finds a ~9h-old
+ * cache; when that render is slow (trmnl-service.js lets it finish in the
+ * background and serves the expired cache meanwhile) the old fetchedAt anchor
+ * alerted "stale for 555 min" every morning. Cost: a service restart mid-outage
+ * restarts the clock, delaying the alert by one threshold, and so does a
+ * daytime stretch of more than maxGapMs with no failing poll (the Kindle
+ * missing four quarters in a row). staleMinutes still reports the screen's age.
  *
  * Split out like battery-alert.js so it can be unit tested without the
  * render deps.
@@ -30,10 +33,17 @@ class TrmnlStalenessAlertState {
      * @param {number} [opts.thresholdMs] how old the last successful BYOS
      *   fetch may get, while fetches are failing, before alerting (default
      *   30 min — six missed 5-min cycles, enough to survive a Mac reboot)
+     * @param {number} [opts.maxGapMs] longest quiet stretch between two
+     *   failing evaluations that still counts as one run of failures (default
+     *   60 min; keep it well above the Kindle's 15-min cadence, so one or two
+     *   missed quarters never restart the clock). A longer gap is the night,
+     *   when nothing polls, and restarts the clock.
      */
-    constructor({ thresholdMs = 30 * 60 * 1000 } = {}) {
+    constructor({ thresholdMs = 30 * 60 * 1000, maxGapMs = 60 * 60 * 1000 } = {}) {
         this.thresholdMs = thresholdMs;
+        this.maxGapMs = maxGapMs;
         this.firstFailureAt = null;
+        this.lastFailureAt = null; // previous failing evaluation, any age
         this.alerted = false; // latch: one notification per stale episode
         this.retry = new SendRetry(); // failed-send retries, per episode
     }
@@ -67,6 +77,7 @@ class TrmnlStalenessAlertState {
             this.alerted = false; // re-arm for the next episode
             this.retry.reset();
             this.firstFailureAt = null;
+            this.lastFailureAt = null;
             return { stale: false, notify: false, staleMinutes: null, failingMinutes: null, hadScreen: true };
         }
 
@@ -79,10 +90,19 @@ class TrmnlStalenessAlertState {
         // poll while the screen still updates one quarter behind. Restart the
         // clock instead of letting it run to the threshold (2026-11-03 false
         // "stale for 16 min" after three slow renders in a row).
+        //
+        // A quiet stretch longer than maxGapMs since the previous FAILING
+        // evaluation is the night (nothing polls), not an outage: restart the
+        // clock. The gap is between two polls in a row, never from
+        // firstFailureAt, or a long outage would never alert. A restart keeps
+        // `alerted` and the retry count, so an outage already reported is not
+        // reported again next morning.
         if (this.firstFailureAt === null
-            || (lastGoodAt !== null && lastGoodAt > this.firstFailureAt)) {
+            || (lastGoodAt !== null && lastGoodAt > this.firstFailureAt)
+            || now - this.lastFailureAt > this.maxGapMs) {
             this.firstFailureAt = now;
         }
+        this.lastFailureAt = now;
 
         const failingMs = now - this.firstFailureAt;
         const failingMinutes = Math.round(failingMs / 60000);
