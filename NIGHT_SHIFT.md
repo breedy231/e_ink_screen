@@ -25,11 +25,12 @@ sh -n kindle/*.sh                     # only if you touched a Kindle script
 Single test file: `cd server && node <name>.test.js` (plain node scripts, no
 test framework; they print pass/fail and exit non-zero on failure).
 
-CI (`.github/workflows/ci.yml`) runs `cd server && npm test` on every pull
-request: Linux, Node 20, time zone UTC, no Pillow, no secrets. The night
+CI (`.github/workflows/ci.yml`) runs lint, `cd server && npm test` and the Python
+tests on every pull request: Linux, Node 20, Python 3.12, time zone UTC, no
+secrets. The Pi runs Python 3.9. The night
 clone runs on macOS in Chicago time. A test must pass on both, so never rely
 on the machine's time zone (check date logic with `TZ=UTC node <file>` as
-well). Nothing runs Python tests or `scripts/validate.sh`. A `*.test.js` that is
+well). Nothing runs `scripts/validate.sh`. A `*.test.js` that is
 not in the `test` script of `server/package.json` makes `npm test` fail
 (`server/test-script.test.js`).
 

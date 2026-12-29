@@ -1,0 +1,4 @@
+# Checkers for the Python scripts. Not for the Pi: it installs requirements.txt only.
+-r requirements.txt
+ruff==0.17.8
+mypy==2.5.0

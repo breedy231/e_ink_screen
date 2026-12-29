@@ -85,3 +85,14 @@ Specs 83 and 84 above are still queued and run first.
 | 91 | `/next` advances BYOS once | - |
 | 92 | an empty optimizer result is not sent | 85 |
 | 93 | FitLocal and CTA fetches give up sooner | - |
+
+## Type and lint checks (94-96, written 2026-12-28)
+
+The end-of-turn check on the dev Mac and CI could not see type errors here, because nothing was set up. CI
+runs each new check as soon as its script or config exists.
+
+| step | what | needs |
+| :- | :- | :- |
+| 94 | type-check `server/*.js`, except `dashboard-engine.js` | - |
+| 95 | type-check `dashboard-engine.js` | 94 |
+| 96 | ruff and mypy for the Python scripts | - |
