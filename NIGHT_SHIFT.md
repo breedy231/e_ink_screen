@@ -20,6 +20,9 @@ slow, grayscale, and battery powered.
 cd server && npm test                 # the harness runs this
 cd server && npm run test:nodeps      # fastest subset; run it first while iterating
 cd server && npm run typecheck        # tsc over server/*.js (checkJs)
+venv/bin/ruff check .                 # Python lint (config in pyproject.toml)
+venv/bin/ruff format --check .        # Python formatting
+venv/bin/mypy                         # Python types (the six files in pyproject.toml)
 sh -n kindle/*.sh                     # only if you touched a Kindle script
 ```
 

@@ -57,12 +57,9 @@ jobs:
       - name: Run Python tests
         run: python3 -m unittest discover -s server -p "test_*.py"
 
-      # Does nothing until spec 96 adds pyproject.toml.
       - name: Lint and type-check Python
         run: |
-          if [ -f pyproject.toml ]; then
-            pip install -r server/requirements-dev.txt
-            ruff check .
-            ruff format --check .
-            mypy
-          fi
+          pip install -r server/requirements-dev.txt
+          ruff check .
+          ruff format --check .
+          mypy

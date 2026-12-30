@@ -38,13 +38,14 @@ measured in hours.
 Testing: PRUNE_BACKUPS_NOW=YYYYMMDD-HHMMSS pins "now" for the age check. Test
 seam only; it must never be set in the launchd job's environment.
 """
+
 from __future__ import annotations
 
 import math
 import os
 import re
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 HOURLY_KEEP = 24
@@ -93,12 +94,16 @@ def age_verdict(
 ) -> int:
     """0 if the newest backup is within max_age hours, else EXIT_STALE with one stderr line."""
     if newest is None:
-        print(f"[prune-backups] no backup found in {backup_dir} (limit {max_age:g} hours)", file=sys.stderr)
+        print(
+            f"[prune-backups] no backup found in {backup_dir} (limit {max_age:g} hours)",
+            file=sys.stderr,
+        )
         return EXIT_STALE
     age_hours = (now - newest[0]).total_seconds() / 3600
     if age_hours > max_age:
         print(
-            f"[prune-backups] newest backup {newest[1]} is {age_hours:.1f} hours old (limit {max_age:g} hours)",
+            f"[prune-backups] newest backup {newest[1]} is {age_hours:.1f} hours old "
+            f"(limit {max_age:g} hours)",
             file=sys.stderr,
         )
         return EXIT_STALE
@@ -127,7 +132,9 @@ def main(argv: list[str]) -> int:
         try:
             now = datetime.strptime(pinned, "%Y%m%d-%H%M%S")
         except ValueError:
-            print("[prune-backups] PRUNE_BACKUPS_NOW must look like YYYYMMDD-HHMMSS", file=sys.stderr)
+            print(
+                "[prune-backups] PRUNE_BACKUPS_NOW must look like YYYYMMDD-HHMMSS", file=sys.stderr
+            )
             return 2
     if not raw.strip():
         raw = os.environ.get("BYOS_BACKUP_DIR", "")
@@ -167,7 +174,7 @@ def main(argv: list[str]) -> int:
         keep.add(name)
 
     # 2. Latest per calendar day, newest N days.
-    by_day: dict[object, str] = {}
+    by_day: dict[date, str] = {}
     for dt, name in items:
         by_day[dt.date()] = name  # later writes overwrite, so value is latest-of-day
     for day in sorted(by_day.keys(), reverse=True)[:DAILY_KEEP]:

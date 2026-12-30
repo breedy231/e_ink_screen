@@ -1,0 +1,21 @@
+# Tool config only (not a package). The Pi runs Python 3.9, so keep code 3.9-compatible.
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+exclude = ["venv", "node_modules"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "FA102"]
+
+[tool.mypy]
+files = [
+    "scripts/prune-backups.py",
+    "server/optimize-for-eink.py",
+    "server/optimize-sprite-for-eink.py",
+    "server/trmnl-preview.py",
+    "server/test_optimize_for_eink.py",
+    "server/test_trmnl_preview.py",
+]
+check_untyped_defs = true
+warn_unused_ignores = true
