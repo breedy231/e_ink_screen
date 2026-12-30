@@ -179,7 +179,7 @@ cd server && npm test
 # Lint (ESLint, server/*.js)
 cd server && npm run lint
 
-# Type-check (tsc checkJs over server/*.js; tests and dashboard-engine.js are not yet covered)
+# Type-check (tsc checkJs over server/*.js; tests are not yet covered)
 cd server && npm run typecheck
 
 # Render layouts locally (no network/device needed)
