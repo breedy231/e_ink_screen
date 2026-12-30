@@ -36,6 +36,7 @@ class TrmnlService {
         // Socket idle timeout for the PNG download, once BYOS has finished rendering.
         this.imageTimeout = options.imageTimeout || 15000;
         this._inflight = null;
+        this._advancing = null;
         this.mockData = options.mockData || false;
 
         this._lastFailureAt = 0;
@@ -174,28 +175,37 @@ class TrmnlService {
      * waiting out TRMNL_CACHE_TTL_MS. BYOS renders mashups synchronously
      * (60-90s of headless Chromium), hence the long timeout.
      */
-    async forceAdvance() {
+    forceAdvance() {
         if (this.mockData || !this.isConfigured()) {
-            throw new Error('TRMNL is not configured');
+            return Promise.reject(new Error('TRMNL is not configured'));
         }
 
-        // Let a background fetch finish first, or BYOS advances twice.
-        if (this._inflight) {
-            await this._inflight.catch(() => {});
+        // Taps that overlap share one advance: a second BYOS call would move
+        // the playlist on twice.
+        if (this._advancing) {
+            return this._advancing;
         }
 
-        const display = await this.fetchDisplayJson(this.renderTimeout);
-        if (!display.image_url) {
-            throw new Error('TRMNL display response missing image_url');
-        }
+        // The async body runs up to its first await synchronously, so with
+        // nothing running startFetch() registers _inflight before this returns.
+        const advancing = (async () => {
+            // Let a background fetch finish first, or BYOS advances twice. A
+            // poll may start another while we wait, so look again each time.
+            while (this._inflight) {
+                await this._inflight.catch(() => {});
+            }
+            return this.startFetch();
+        })();
+        this._advancing = advancing;
 
-        await this.downloadImage(display.image_url);
+        const clear = () => {
+            if (this._advancing === advancing) {
+                this._advancing = null;
+            }
+        };
+        advancing.then(clear, clear);
 
-        const meta = { refreshRate: display.refresh_rate || null, fetchedAt: Date.now() };
-        this.saveMeta(meta);
-        this._lastFailureAt = 0;
-
-        return { imagePath: this.getScreenPath(), ...meta, source: 'api' };
+        return advancing;
     }
 
     /**
@@ -260,7 +270,7 @@ class TrmnlService {
      * already given up and served the old screen.
      */
     startFetch() {
-        this._inflight = (async () => {
+        const fetching = (async () => {
             const display = await this.fetchDisplayJson(this.renderTimeout);
             if (!display.image_url) {
                 throw new Error('TRMNL display response missing image_url');
@@ -274,17 +284,21 @@ class TrmnlService {
 
             return { imagePath: this.getScreenPath(), ...meta, source: 'api' };
         })();
+        this._inflight = fetching;
 
-        this._inflight
+        fetching
             .catch((error) => {
                 console.warn(`TrmnlService: fetch failed: ${error.message}`);
                 this._lastFailureAt = Date.now();
             })
             .finally(() => {
-                this._inflight = null;
+                // Only clear our own entry; a newer fetch may have replaced it.
+                if (this._inflight === fetching) {
+                    this._inflight = null;
+                }
             });
 
-        return this._inflight;
+        return fetching;
     }
 }
 

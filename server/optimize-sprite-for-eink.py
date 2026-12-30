@@ -5,10 +5,14 @@ Converts Pokemon sprites to grayscale format optimized for e-ink displays
 Handles transparent backgrounds by converting to white
 """
 
-import sys
-import os
-from PIL import Image, ImageOps
+from __future__ import annotations
+
 import argparse
+import os
+import sys
+
+from PIL import Image, ImageOps
+
 
 def optimize_sprite_for_eink(input_path, output_path=None):
     """
@@ -24,34 +28,35 @@ def optimize_sprite_for_eink(input_path, output_path=None):
     """
     try:
         # Open the image
-        with Image.open(input_path) as img:
+        with Image.open(input_path) as opened:
+            img: Image.Image = opened
             print(f"📄 Input: {input_path}")
             print(f"📏 Original size: {img.size}")
             print(f"🎨 Original mode: {img.mode}")
 
             # Handle transparent background by compositing on white
-            if img.mode in ('RGBA', 'LA') or 'transparency' in img.info or img.mode == 'P':
+            if img.mode in ("RGBA", "LA") or "transparency" in img.info or img.mode == "P":
                 print("🔄 Converting transparent background to white...")
                 # Create white background
-                background = Image.new('RGB', img.size, (255, 255, 255))
+                background = Image.new("RGB", img.size, (255, 255, 255))
 
                 # Convert palette mode to RGBA first if needed
-                if img.mode == 'P':
-                    img = img.convert('RGBA')
+                if img.mode == "P":
+                    img = img.convert("RGBA")
 
                 # Paste sprite on white background using alpha channel
-                if img.mode in ('RGBA', 'LA'):
+                if img.mode in ("RGBA", "LA"):
                     background.paste(img, (0, 0), img)
                 else:
                     background.paste(img, (0, 0))
                 img = background
-            elif img.mode != 'RGB':
+            elif img.mode != "RGB":
                 # Convert other modes to RGB first
-                img = img.convert('RGB')
+                img = img.convert("RGB")
 
             # Convert to grayscale
             print("🔄 Converting to grayscale...")
-            grayscale_img = img.convert('L')
+            grayscale_img = img.convert("L")
 
             # Apply high contrast for better e-ink readability
             print("⚡ Enhancing contrast for e-ink...")
@@ -64,18 +69,13 @@ def optimize_sprite_for_eink(input_path, output_path=None):
 
             # Save with optimal settings for e-ink
             print(f"💾 Saving optimized sprite to: {output_path}")
-            grayscale_img.save(
-                output_path,
-                'PNG',
-                optimize=True,
-                compress_level=9
-            )
+            grayscale_img.save(output_path, "PNG", optimize=True, compress_level=9)
 
             # Get file sizes
             input_size = os.path.getsize(input_path)
             output_size = os.path.getsize(output_path)
 
-            print(f"✅ Sprite optimization complete!")
+            print("✅ Sprite optimization complete!")
             print(f"📦 Original size: {input_size / 1024:.1f}KB")
             print(f"📦 Optimized size: {output_size / 1024:.1f}KB")
             print(f"📊 Size change: {((output_size - input_size) / input_size * 100):+.1f}%")
@@ -86,10 +86,11 @@ def optimize_sprite_for_eink(input_path, output_path=None):
         print(f"❌ Error optimizing sprite: {e}")
         raise
 
+
 def main():
-    parser = argparse.ArgumentParser(description='Optimize sprite images for e-ink displays')
-    parser.add_argument('input', help='Input sprite image path')
-    parser.add_argument('-o', '--output', help='Output image path')
+    parser = argparse.ArgumentParser(description="Optimize sprite images for e-ink displays")
+    parser.add_argument("input", help="Input sprite image path")
+    parser.add_argument("-o", "--output", help="Output image path")
 
     args = parser.parse_args()
 
@@ -99,5 +100,6 @@ def main():
 
     optimize_sprite_for_eink(args.input, args.output)
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     main()

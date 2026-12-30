@@ -35,10 +35,9 @@ jobs:
         working-directory: server
         run: npm run lint
 
-      # Does nothing until spec 94 adds the script.
       - name: Type-check
         working-directory: server
-        run: npm run typecheck --if-present
+        run: npm run typecheck
 
       # Runs every *.test.js file in the npm test script. They use fixtures and mocks only: no
       # secrets, Pi, Kindle, or network access to home devices needed.
@@ -58,12 +57,9 @@ jobs:
       - name: Run Python tests
         run: python3 -m unittest discover -s server -p "test_*.py"
 
-      # Does nothing until spec 96 adds pyproject.toml.
       - name: Lint and type-check Python
         run: |
-          if [ -f pyproject.toml ]; then
-            pip install -r server/requirements-dev.txt
-            ruff check .
-            ruff format --check .
-            mypy
-          fi
+          pip install -r server/requirements-dev.txt
+          ruff check .
+          ruff format --check .
+          mypy

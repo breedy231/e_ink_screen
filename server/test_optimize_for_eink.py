@@ -5,11 +5,15 @@ Sizes, modes, formats and exit codes only: never pixel values or appearance
 
 Run: python3 -m unittest discover -s server -p "test_*.py"
 """
+
+from __future__ import annotations
+
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from typing import Any
 
 from PIL import Image
 
@@ -38,7 +42,7 @@ class OptimizeForEinkTest(unittest.TestCase):
 
     def make_image(self, name, mode, size):
         p = self.path(name)
-        color = {"RGBA": (10, 20, 30, 128), "RGB": (10, 20, 30), "L": 128}[mode]
+        color: Any = {"RGBA": (10, 20, 30, 128), "RGB": (10, 20, 30), "L": 128}[mode]
         Image.new(mode, size, color).save(p, "PNG")
         return p
 

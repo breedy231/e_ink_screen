@@ -73,7 +73,7 @@ class StalenessAlertState {
 
     /**
      * @param {number} now epoch ms
-     * @returns {{stale: boolean, notify: boolean, silentMinutes: number|null}}
+     * @returns {{stale: boolean, notify: boolean, silentMinutes: number|null, sendId?: number}}
      */
     evaluate(now) {
         const active = this.isActiveHour(now);

@@ -148,7 +148,11 @@ class TransitService {
     // ---- HTTP fetchers ----
 
     httpGetJson(url) {
-        return httpGetJson(url, { label: 'Transit API', idleTimeoutMs: this.requestTimeout });
+        return httpGetJson(url, {
+            label: 'Transit API',
+            idleTimeoutMs: this.requestTimeout,
+            deadlineMs: this.requestTimeout
+        });
     }
 
     fetchBusPredictions() {

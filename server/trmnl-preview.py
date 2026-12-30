@@ -31,6 +31,8 @@ Usage:
 Config resolution: CLI flags > environment > server/.env > defaults.
 """
 
+from __future__ import annotations
+
 import argparse
 import io
 import json
@@ -139,9 +141,9 @@ def fetch_device_screen(cfg, advance):
     # the one this run used, and we already reached BYOS via
     # TRMNL_BASE_URL — so download through that host instead.
     base = urllib.parse.urlparse(cfg["TRMNL_BASE_URL"])
-    image_url = urllib.parse.urlparse(image_url)._replace(
-        scheme=base.scheme, netloc=base.netloc
-    ).geturl()
+    image_url = (
+        urllib.parse.urlparse(image_url)._replace(scheme=base.scheme, netloc=base.netloc).geturl()
+    )
     print(f"  {endpoint} -> {image_url}")
     data, _ = http_get(image_url)
     return data, payload
@@ -156,14 +158,17 @@ def byos_query(sql, params=()):
     """
     php = (
         '$d=new PDO("sqlite:database/storage/database.sqlite");'
-        f'$s=$d->prepare({json.dumps(sql)});'
-        f'$s->execute({json.dumps(list(params))});'
-        'echo json_encode($s->fetchAll(PDO::FETCH_ASSOC));'
+        f"$s=$d->prepare({json.dumps(sql)});"
+        f"$s->execute({json.dumps(list(params))});"
+        "echo json_encode($s->fetchAll(PDO::FETCH_ASSOC));"
     )
     try:
         out = subprocess.run(
             ["docker", "exec", os.environ.get("BYOS_CONTAINER", "prod-app-1"), "php", "-r", php],
-            capture_output=True, text=True, timeout=30, check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
         ).stdout.strip()
     except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired) as exc:
         die(f"could not read the BYOS database via the container: {exc}")
@@ -172,9 +177,7 @@ def byos_query(sql, params=()):
 
 
 def list_plugins():
-    return byos_query(
-        'select id, name, uuid, alias, plugin_type from plugins order by name'
-    )
+    return byos_query("select id, name, uuid, alias, plugin_type from plugins order by name")
 
 
 def resolve_plugin_uuid(cfg, name_or_uuid):
@@ -183,7 +186,7 @@ def resolve_plugin_uuid(cfg, name_or_uuid):
         return name_or_uuid
 
     rows = byos_query(
-        'select uuid, alias from plugins where name = ? collate nocase', [name_or_uuid]
+        "select uuid, alias from plugins where name = ? collate nocase", [name_or_uuid]
     )
     if not rows:
         die(f"no plugin named {name_or_uuid!r} in BYOS")
@@ -218,17 +221,19 @@ def to_kindle_png(png_bytes, rotation):
     rotation='none' letterboxes the screen upright instead — smaller, but
     readable without turning the Kindle sideways.
     """
-    source = Image.open(io.BytesIO(png_bytes))
+    source: Image.Image = Image.open(io.BytesIO(png_bytes))
+    placed: Image.Image
 
     if rotation == "none":
         placed = source
     else:
         # ROTATE_270 is a 90-degree clockwise turn in Pillow's counter-clockwise naming.
-        placed = source.transpose(Image.ROTATE_270 if rotation == "cw" else Image.ROTATE_90)
+        turn = Image.ROTATE_270 if rotation == "cw" else Image.ROTATE_90  # type: ignore[attr-defined]
+        placed = source.transpose(turn)
 
     scale = min(CANVAS_SIZE[0] / placed.width, CANVAS_SIZE[1] / placed.height)
     target = (max(1, round(placed.width * scale)), max(1, round(placed.height * scale)))
-    placed = placed.resize(target, Image.LANCZOS)
+    placed = placed.resize(target, Image.LANCZOS)  # type: ignore[attr-defined]
 
     canvas = Image.new("L", CANVAS_SIZE, BACKGROUND)
     canvas.paste(
@@ -245,7 +250,8 @@ body { font: 15px/1.5 -apple-system, system-ui, sans-serif; margin: 0; padding: 
 h1 { font-size: 20px; margin: 0 0 4px; }
 .sub { color: #78716c; margin: 0 0 20px; }
 .row { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
-.shot { background: #fff; padding: 12px; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.shot { background: #fff; padding: 12px; border-radius: 10px;
+        box-shadow: 0 1px 3px rgba(0,0,0,.12); }
 .shot img { display: block; width: 300px; height: 400px; image-rendering: pixelated;
             border: 1px solid #d6d3d1; }
 .shot .cap { font-size: 13px; color: #57534e; margin-top: 8px; text-align: center; }
@@ -266,13 +272,16 @@ def html_page(title, body):
         f"<meta name=viewport content='width=device-width,initial-scale=1'>"
         f"<style>{PAGE_CSS}</style>"
         f"<nav><a href='/'>&larr; all screens</a></nav>{body}"
-    ).encode("utf-8")
+    ).encode()
 
 
 def esc(text):
     return (
-        str(text).replace("&", "&amp;").replace("<", "&lt;")
-        .replace(">", "&gt;").replace('"', "&quot;")
+        str(text)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
     )
 
 
@@ -309,13 +318,12 @@ def make_handler(cfg):
                 else:
                     self._send(html_page("Not found", "<p>Not found</p>"), "text/html", 404)
             except PreviewError as exc:
-                self._send(
-                    html_page("Error", f"<div class=err>{esc(exc)}</div>"), "text/html", 500
-                )
+                self._send(html_page("Error", f"<div class=err>{esc(exc)}</div>"), "text/html", 500)
             except Exception as exc:  # noqa: BLE001 - a preview server should never die
                 self._send(
                     html_page("Error", f"<div class=err>{esc(repr(exc))}</div>"),
-                    "text/html", 500,
+                    "text/html",
+                    500,
                 )
 
         def _index(self):
@@ -326,7 +334,10 @@ def make_handler(cfg):
             for plugin in list_plugins():
                 name = esc(plugin["name"])
                 if int(plugin["alias"]):
-                    items.append(f"<li><a href='/view?plugin={urllib.parse.quote(plugin['name'])}'>{name}</a></li>")
+                    items.append(
+                        f"<li><a href='/view?plugin={urllib.parse.quote(plugin['name'])}'>"
+                        f"{name}</a></li>"
+                    )
                 else:
                     items.append(
                         f"<li><span class=off>{name} &mdash; alias off "
@@ -405,7 +416,7 @@ def serve(cfg, port):
     finally:
         probe.close()
 
-    print(f"TRMNL preview server on:")
+    print("TRMNL preview server on:")
     print(f"  http://{lan}:{port}   (LAN — open this from your other machine)")
     print(f"  http://localhost:{port}")
     print("Ctrl-C to stop.\n")
@@ -417,31 +428,60 @@ def serve(cfg, port):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Render a BYOS screen as the Kindle would show it, without touching the Kindle.",
+        description=(
+            "Render a BYOS screen as the Kindle would show it, without touching the Kindle."
+        ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--peek", action="store_true",
-                        help="read the device's current screen without advancing (default)")
-    source.add_argument("--next", action="store_true",
-                        help="advance the live playlist by one, then render it")
-    source.add_argument("--plugin", metavar="NAME_OR_UUID",
-                        help="render one plugin standalone (needs alias enabled)")
-    parser.add_argument("-o", "--output", default="/tmp/trmnl-preview.png",
-                        help="where to write the PNG (default: %(default)s)")
-    parser.add_argument("--raw", action="store_true",
-                        help="save BYOS's landscape screen as-is, skipping the Kindle transform")
-    parser.add_argument("--rotation", choices=["cw", "ccw", "none"],
-                        help="override TRMNL_ROTATION ('none' = upright and letterboxed)")
-    parser.add_argument("--device-model", metavar="NAME",
-                        help="BYOS device model to render at, e.g. og_png (--plugin only)")
+    source.add_argument(
+        "--peek",
+        action="store_true",
+        help="read the device's current screen without advancing (default)",
+    )
+    source.add_argument(
+        "--next", action="store_true", help="advance the live playlist by one, then render it"
+    )
+    source.add_argument(
+        "--plugin",
+        metavar="NAME_OR_UUID",
+        help="render one plugin standalone (needs alias enabled)",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        default="/tmp/trmnl-preview.png",
+        help="where to write the PNG (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--raw",
+        action="store_true",
+        help="save BYOS's landscape screen as-is, skipping the Kindle transform",
+    )
+    parser.add_argument(
+        "--rotation",
+        choices=["cw", "ccw", "none"],
+        help="override TRMNL_ROTATION ('none' = upright and letterboxed)",
+    )
+    parser.add_argument(
+        "--device-model",
+        metavar="NAME",
+        help="BYOS device model to render at, e.g. og_png (--plugin only)",
+    )
     parser.add_argument("--base-url", help="override TRMNL_BASE_URL")
     parser.add_argument("--no-open", action="store_true", help="don't open the result")
-    parser.add_argument("--serve", action="store_true",
-                        help="serve the previews over the LAN instead of writing a file")
-    parser.add_argument("--port", type=int, default=4568,
-                        help="port for --serve (default: %(default)s, next to BYOS's 4567)")
+    parser.add_argument(
+        "--serve",
+        action="store_true",
+        help="serve the previews over the LAN instead of writing a file",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=4568,
+        help="port for --serve (default: %(default)s, next to BYOS's 4567)",
+    )
     args = parser.parse_args()
 
     cfg = load_config()
@@ -459,7 +499,10 @@ def main():
         png_bytes, meta = fetch_plugin_screen(cfg, args.plugin, args.device_model)
     else:
         if args.device_model:
-            die("--device-model only applies to --plugin; the device API always uses the device's own model")
+            die(
+                "--device-model only applies to --plugin; "
+                "the device API always uses the device's own model"
+            )
         png_bytes, meta = fetch_device_screen(cfg, advance=args.next)
 
     if not png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):

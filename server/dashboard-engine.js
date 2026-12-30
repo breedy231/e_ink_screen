@@ -79,9 +79,118 @@ class GridSystem {
     }
 }
 
+/**
+ * Options every component accepts (all optional; ComponentBase fills defaults).
+ * @typedef {Object} BaseOptions
+ * @property {string} [backgroundColor]
+ * @property {string} [textColor]
+ * @property {string|null} [borderColor]
+ * @property {number} [borderWidth]
+ * @property {number} [borderRadius]
+ * @property {number} [padding]
+ * @property {number} [fontSize]
+ * @property {string} [fontFamily]
+ * @property {string} [fontWeight]
+ * @property {'left'|'right'|'center'|'start'|'end'} [textAlign]
+ */
+
+/**
+ * Per-widget options. Data fields (weatherData, calendarData, ...) are
+ * injected by generate.js from the services, whose shapes are owned there,
+ * so they stay `any` here.
+ * @typedef {Object} ClockOptions
+ * @property {string} [format]
+ * @property {boolean} [showSeconds]
+ * @property {number} [secondsSize]
+ *
+ * @typedef {Object} DateOptions
+ * @property {string} [dayFormat]
+ * @property {string} [dateFormat]
+ * @property {boolean} [showDayOfYear]
+ *
+ * @typedef {Object} StatsOptions
+ * @property {string} [title]
+ * @property {number} [titleSize]
+ * @property {boolean} [showGenerated]
+ * @property {boolean} [showResolution]
+ * @property {boolean} [showTimezone]
+ * @property {any[]} [customStats]
+ *
+ * @typedef {Object} DeviceStatsOptions
+ * @property {string} [title]
+ * @property {number} [titleSize]
+ * @property {boolean} [showBattery]
+ * @property {boolean} [showTemperature]
+ * @property {boolean} [showWifi]
+ * @property {boolean} [showMemory]
+ * @property {boolean} [showUptime]
+ * @property {boolean} [showLastUpdate]
+ * @property {any} [deviceStats]
+ *
+ * @typedef {Object} StatusBarOptions
+ * @property {any} [deviceStats]
+ *
+ * @typedef {Object} WeatherOptions
+ * @property {string} [title]
+ * @property {number} [titleSize]
+ * @property {boolean} [showCurrent]
+ * @property {boolean} [showForecast]
+ * @property {boolean} [showWind]
+ * @property {boolean} [showHumidity]
+ * @property {number} [forecastDays]
+ * @property {any} [weatherData]
+ * @property {boolean} [inline]
+ * @property {number} [heroSize]
+ * @property {boolean} [compactDetails]
+ * @property {number} [forecastColumns]
+ * @property {number} [forecastSize]
+ * @property {boolean} [showForecastLabel]
+ * @property {boolean} [showSource]
+ *
+ * @typedef {Object} TitleOptions
+ * @property {string} [text]
+ *
+ * @typedef {Object} PokemonSpriteOptions
+ * @property {boolean} [showNumber]
+ * @property {boolean} [showName]
+ * @property {any} [pokemonData]
+ * @property {number} [spriteSize]
+ *
+ * @typedef {Object} TrmnlOptions
+ * @property {any} [trmnlData]
+ * @property {any} [deviceStats]
+ * @property {'cw'|'ccw'|'none'|null} [rotation]
+ *
+ * @typedef {Object} CalendarOptions
+ * @property {number} [maxEventsPerDay]
+ * @property {boolean} [showUpcoming]
+ * @property {any} [calendarData]
+ * @property {number} [sectionHeaderSize]
+ * @property {number} [columnGap]
+ *
+ * @typedef {Object} SwissPosterOptions
+ * @property {any} [weatherData]
+ * @property {any} [calendarData]
+ * @property {any} [pokemonData]
+ * @property {any} [deviceStats]
+ *
+ * @typedef {Object} NightOptions
+ * @property {any} [weatherData]
+ * @property {any} [calendarData]
+ * @property {any} [deviceStats]
+ */
+
+/**
+ * @template {object} [T={}] the widget's own options, on top of BaseOptions
+ */
 class ComponentBase {
+    /**
+     * @param {string} name
+     * @param {Partial<T> & BaseOptions} [config]
+     */
     constructor(name, config = {}) {
         this.name = name;
+        /** @type {Partial<T> & BaseOptions} */
         this.config = {
             backgroundColor: config.backgroundColor || 'transparent',
             textColor: config.textColor || '#000000',
@@ -180,10 +289,12 @@ class ComponentBase {
     }
 }
 
+/** @extends {ComponentBase<ClockOptions>} */
 class ClockComponent extends ComponentBase {
     // Data this component needs injected (see enrichLayoutWithData)
     static dataNeeds = [];
 
+    /** @param {ClockOptions & BaseOptions} [config] */
     constructor(config = {}) {
         super('clock', {
             fontSize: 72,
@@ -229,10 +340,12 @@ class ClockComponent extends ComponentBase {
     }
 }
 
+/** @extends {ComponentBase<DateOptions>} */
 class DateComponent extends ComponentBase {
     // Data this component needs injected (see enrichLayoutWithData)
     static dataNeeds = [];
 
+    /** @param {DateOptions & BaseOptions} [config] */
     constructor(config = {}) {
         super('date', {
             fontSize: 24,
@@ -281,10 +394,12 @@ class DateComponent extends ComponentBase {
     }
 }
 
+/** @extends {ComponentBase<StatsOptions>} */
 class StatsComponent extends ComponentBase {
     // Data this component needs injected (see enrichLayoutWithData)
     static dataNeeds = [];
 
+    /** @param {StatsOptions & BaseOptions} [config] */
     constructor(config = {}) {
         super('stats', {
             fontSize: 16,
@@ -346,10 +461,12 @@ class StatsComponent extends ComponentBase {
     }
 }
 
+/** @extends {ComponentBase<DeviceStatsOptions>} */
 class DeviceStatsComponent extends ComponentBase {
     // Data this component needs injected (see enrichLayoutWithData)
     static dataNeeds = ['deviceStats'];
 
+    /** @param {DeviceStatsOptions & BaseOptions} [config] */
     constructor(config = {}) {
         super('device-stats', {
             fontSize: 16,
@@ -493,10 +610,12 @@ class QuoteComponent extends ComponentBase {
     }
 }
 
+/** @extends {ComponentBase<StatusBarOptions>} */
 class StatusBarComponent extends ComponentBase {
     // Data this component needs injected (see enrichLayoutWithData)
     static dataNeeds = ['deviceStats'];
 
+    /** @param {StatusBarOptions & BaseOptions} [config] */
     constructor(config = {}) {
         super('status-bar', {
             fontSize: 11,
@@ -550,10 +669,12 @@ class StatusBarComponent extends ComponentBase {
     }
 }
 
+/** @extends {ComponentBase<WeatherOptions>} */
 class WeatherComponent extends ComponentBase {
     // Data this component needs injected (see enrichLayoutWithData)
     static dataNeeds = ['weather'];
 
+    /** @param {WeatherOptions & BaseOptions} [config] */
     constructor(config = {}) {
         super('weather', {
             fontSize: 16,
@@ -714,10 +835,12 @@ class WeatherComponent extends ComponentBase {
     }
 }
 
+/** @extends {ComponentBase<TitleOptions>} */
 class TitleComponent extends ComponentBase {
     // Data this component needs injected (see enrichLayoutWithData)
     static dataNeeds = [];
 
+    /** @param {TitleOptions & BaseOptions} [config] */
     constructor(config = {}) {
         super('title', {
             fontSize: 32,
@@ -740,10 +863,12 @@ class TitleComponent extends ComponentBase {
     }
 }
 
+/** @extends {ComponentBase<PokemonSpriteOptions>} */
 class PokemonSpriteComponent extends ComponentBase {
     // Data this component needs injected (see enrichLayoutWithData)
     static dataNeeds = ['pokemon'];
 
+    /** @param {PokemonSpriteOptions & BaseOptions} [config] */
     constructor(config = {}) {
         super('pokemon-sprite', {
             fontSize: 14,
@@ -832,10 +957,12 @@ class PokemonSpriteComponent extends ComponentBase {
     }
 }
 
+/** @extends {ComponentBase<TrmnlOptions>} */
 class TrmnlComponent extends ComponentBase {
     // Data this component needs injected (see enrichLayoutWithData)
     static dataNeeds = ['trmnl', 'deviceStats'];
 
+    /** @param {TrmnlOptions & BaseOptions} [config] */
     constructor(config = {}) {
         super('trmnl', {
             fontSize: 16,
@@ -997,10 +1124,12 @@ class TrmnlComponent extends ComponentBase {
     }
 }
 
+/** @extends {ComponentBase<CalendarOptions>} */
 class CalendarComponent extends ComponentBase {
     // Data this component needs injected (see enrichLayoutWithData)
     static dataNeeds = ['calendar'];
 
+    /** @param {CalendarOptions & BaseOptions} [config] */
     constructor(config = {}) {
         super('calendar', {
             fontSize: 13,
@@ -1100,10 +1229,12 @@ class CalendarComponent extends ComponentBase {
     }
 }
 
+/** @extends {ComponentBase<SwissPosterOptions>} */
 class SwissPosterComponent extends ComponentBase {
     // Data this component needs injected (see enrichLayoutWithData)
     static dataNeeds = ['weather', 'calendar', 'pokemon', 'deviceStats'];
 
+    /** @param {SwissPosterOptions & BaseOptions} [config] */
     constructor(config = {}) {
         super('swiss-poster', {
             weatherData: config.weatherData || null,
@@ -1337,10 +1468,13 @@ class SwissPosterComponent extends ComponentBase {
  * off and left up until morning; see night-screen.js for what it says and
  * why. Laid out landscape (800x600) and rotated cw onto the portrait canvas,
  * the same orientation as the TRMNL screens it replaces overnight.
+ *
+ * @extends {ComponentBase<NightOptions>}
  */
 class NightComponent extends ComponentBase {
     static dataNeeds = ['calendar', 'weather', 'deviceStats'];
 
+    /** @param {NightOptions & BaseOptions} [config] */
     constructor(config = {}) {
         super('night', { padding: 0, ...config });
     }
@@ -1590,6 +1724,7 @@ class DashboardEngine {
         ctx.antialias = 'gray';
         ctx.textDrawingMode = 'path';
         ctx.quality = 'best';
+        // @ts-expect-error not in the canvas typings (and not a documented node-canvas property; see NIGHT_TODOS.md)
         ctx.textRenderingOptimization = 'optimizeQuality';
 
         return { canvas, ctx };

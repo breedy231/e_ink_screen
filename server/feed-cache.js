@@ -183,7 +183,13 @@ async function loadFeed({ cache, fetch, parse, checkCached, report }) {
     return { value: null, source: null, ageMs: null, error };
 }
 
-/** `current` if it still matches file and TTL, else a new FeedCache (tests change cacheDir/TTL after construction). */
+/**
+ * `current` if it still matches file and TTL, else a new FeedCache (tests change cacheDir/TTL after construction).
+ *
+ * @param {FeedCache | null | undefined} current
+ * @param {{ label: string, file: string, ttlMs: number, indent?: number }} options
+ * @returns {FeedCache}
+ */
 function feedCacheFor(current, { label, file, ttlMs, indent }) {
     if (current && current.file === file && current.ttlMs === ttlMs && current.indent === indent) return current;
     return new FeedCache({ label, file, ttlMs, indent });

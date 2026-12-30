@@ -67,7 +67,7 @@ class TrmnlStalenessAlertState {
      * @param {{source: string, fetchedAt?: number}|null} result what
      *   getFormattedTrmnl() resolved to for this poll
      * @param {number} now epoch ms
-     * @returns {{stale: boolean, notify: boolean, staleMinutes: number|null, failingMinutes: number|null, hadScreen: boolean}}
+     * @returns {{stale: boolean, notify: boolean, staleMinutes: number|null, failingMinutes: number|null, hadScreen: boolean, sendId?: number}}
      */
     evaluate(result, now) {
         const source = result && result.source;

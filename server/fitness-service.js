@@ -84,6 +84,7 @@ class FitnessService {
         return httpGetJson(`${this.apiUrl}${urlPath}`, {
             label: 'FitLocal API',
             idleTimeoutMs: this.requestTimeout,
+            deadlineMs: this.requestTimeout,
             headers: { Authorization: `Bearer ${this.apiKey}` }
         });
     }

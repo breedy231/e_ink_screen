@@ -68,7 +68,8 @@ class BatteryAlertState {
 
         if (batteryLevel === null || batteryLevel === undefined || batteryLevel === '') return none;
 
-        const level = parseInt(batteryLevel, 10);
+        // parseInt takes a number too (it converts to text first); its typing only says string.
+        const level = parseInt(/** @type {string} */ (batteryLevel), 10);
         if (isNaN(level)) return none;
 
         // Charging, or recovered above the threshold: re-arm and stay quiet.

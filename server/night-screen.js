@@ -60,7 +60,8 @@ function dayLabel(date, timeZone, opts) {
 }
 
 /**
- * @param {object} p
+ * @param {{ now?: Date, timeZone?: string, wakeHour?: number, safeLevel?: number,
+ *   calendar?: any, weather?: any, deviceStats?: any }} p
  *   now         Date the screen is drawn
  *   timeZone    IANA zone (config.TIMEZONE)
  *   wakeHour    local hour active hours resume (config.ACTIVE_HOURS_START)
