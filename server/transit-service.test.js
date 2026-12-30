@@ -6,6 +6,7 @@
  */
 
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const TransitService = require('./transit-service');
@@ -368,6 +369,7 @@ async function runTests() {
     runBadBodyTests(service);
     await runBadBodyEndToEndTests();
     await runSharedCacheTests();
+    await runDeadlineTests();
     await runAgeTests(service);
 
     // Cleanup test cache dirs
@@ -484,7 +486,33 @@ async function runSharedCacheTests() {
         svc.saveCachedData('alerts', { a: 1 });
         assert(svc.isCacheValid('alerts') === true && svc.loadCachedData('alerts').a === 1, 'save then load round-trips');
     }
+
     for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+    console.log();
+}
+
+async function runDeadlineTests() {
+    console.log('\nA trickling reply is cut at requestTimeout, not twice it:');
+    {
+        const trickle = http.createServer((req, res) => {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '100000' });
+            const t = setInterval(() => res.write(' '), 100);
+            res.on('close', () => clearInterval(t));
+        });
+        await new Promise((resolve) => trickle.listen(0, '127.0.0.1', resolve));
+        const svc = new TransitService({ requestTimeout: 500, useFixtures: true });
+        let message = '';
+        const started = Date.now();
+        try {
+            try { await svc.httpGetJson(`http://127.0.0.1:${trickle.address().port}/x`); } catch (e) { message = e.message; }
+        } finally {
+            trickle.closeAllConnections();
+            await new Promise((resolve) => trickle.close(resolve));
+        }
+        const elapsed = Date.now() - started;
+        assert(message.includes('timed out after 500ms'), `trickling reply rejects with "timed out after 500ms" (got "${message}")`);
+        assert(elapsed < 900, `the cut comes at the deadline, not twice it (${elapsed}ms)`);
+    }
     console.log();
 }
 

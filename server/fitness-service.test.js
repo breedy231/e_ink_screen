@@ -444,6 +444,30 @@ async function runTests() {
         assert(!fs.existsSync(`${path.join(dir, 'fitness_cache.json')}.tmp`), 'no temp file left behind');
     }
 
+    console.log('\nA trickling reply is cut at requestTimeout, not twice it:');
+    {
+        const trickle = http.createServer((req, res) => {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '100000' });
+            const t = setInterval(() => res.write(' '), 100);
+            res.on('close', () => clearInterval(t));
+        });
+        await new Promise((resolve) => trickle.listen(0, '127.0.0.1', resolve));
+        const svc = new FitnessService({
+            apiUrl: `http://127.0.0.1:${trickle.address().port}`, apiKey: 'test-key', requestTimeout: 500
+        });
+        let message = '';
+        const started = Date.now();
+        try {
+            try { await svc.httpGetJson('/recovery-summary'); } catch (e) { message = e.message; }
+        } finally {
+            trickle.closeAllConnections();
+            await new Promise((resolve) => trickle.close(resolve));
+        }
+        const elapsed = Date.now() - started;
+        assert(message.includes('timed out after 500ms'), `trickling reply rejects with "timed out after 500ms" (got "${message}")`);
+        assert(elapsed < 900, `the cut comes at the deadline, not twice it (${elapsed}ms)`);
+    }
+
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     if (testsFailed > 0) process.exit(1);
 }
