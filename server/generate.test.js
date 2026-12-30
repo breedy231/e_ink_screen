@@ -243,6 +243,11 @@ async function optimizerTests() {
 
         t = await seen('r-empty.sh', ': > "$4"');
         check(t.calls.length === 1 && t.calls[0].ok === false && t.calls[0].reason === 'empty output file', `exit 0, empty file -> not ok (${JSON.stringify(t.calls)})`);
+        check(t.run.result === t.run.input, 'exit 0, empty file -> the original buffer goes out, not an empty one (spec 92)');
+        check(t.run.result.length > 0, 'the result is never empty');
+        check(t.run.leftover.length === 0, `exit 0, empty file -> no temp files left (${t.run.leftover})`);
+        const emptyWarns = t.run.logs.filter(l => l.level === 'WARN');
+        check(emptyWarns.length === 1 && /empty/.test(emptyWarns[0].msg), `exactly one WARN naming the empty output (${JSON.stringify(t.run.logs)})`);
 
         const missingCalls = [];
         await optimizeForEink(Buffer.from('x'), () => {}, { pythonBin: path.join(fakeDir, 'no-such-program'), tempDir: ownTempDir, onResult: (r) => missingCalls.push(r) });

@@ -209,9 +209,9 @@ function failureReason(code, signal, stderr) {
 
 /**
  * Run the Python e-ink optimizer (grayscale + autocontrast) over a PNG
- * buffer. Resolves with the original buffer if optimization fails or takes
- * longer than `timeoutMs` — a slightly-less-crisp dashboard beats no
- * dashboard, and the Kindle's fetch has no timeout of its own.
+ * buffer. Resolves with the original buffer if optimization fails, writes an
+ * empty file, or takes longer than `timeoutMs` — a slightly-less-crisp
+ * dashboard beats no dashboard, and the Kindle's fetch has no timeout of its own.
  *
  * options: { timeoutMs = 30000, pythonBin = config.PYTHON_BIN, onResult,
  *             tempDir = <repo>/temp }
@@ -308,9 +308,11 @@ function optimizeForEink(imageBuffer, log = console.log, options = {}) {
                     if (optimized && optimized.length > 0) {
                         settle(optimized, { ok: true });
                     } else if (optimized) {
-                        // Unchanged behavior: the empty buffer is still what goes out
-                        // (see NIGHT_TODOS.md). Health must not call that a success.
-                        settle(optimized, { ok: false, reason: 'empty output file' });
+                        // Exit 0 but a 0-byte file: send the original picture, never
+                        // an empty body, and let /health say the optimizer failed.
+                        if (settle(imageBuffer, { ok: false, reason: 'empty output file' })) {
+                            log('E-ink optimization wrote an empty file, using original image', 'WARN');
+                        }
                     } else {
                         settle(imageBuffer, { ok: false, reason: readError.message });
                     }
