@@ -406,6 +406,201 @@ async function runTests() {
     }
     console.log();
 
+    // Test 10: /next (forceAdvance) and a Kindle poll must not move the BYOS
+    // playlist twice. Every /api/display call advances the playlist, so the
+    // count of those calls is the behavior. Fetch and download are stubbed;
+    // each stubbed /api/display call waits on a gate the test opens.
+    console.log('Test 10: forceAdvance And Polls Share One BYOS Fetch');
+    {
+        const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('fake')]);
+        const tick = () => new Promise((resolve) => setImmediate(resolve));
+        const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
+
+        // calls: every stubbed /api/display call; gates: one open() per call, in order.
+        const makeStub = (name, { withCache }) => {
+            const dir = freshCacheDir(name);
+            const screen = path.join(dir, 'screen.png');
+            if (withCache) {
+                fs.writeFileSync(screen, PNG);
+                fs.writeFileSync(path.join(dir, 'screen.meta.json'), JSON.stringify({ fetchedAt: 1 }));
+                const old = new Date(Date.now() - 999999);
+                fs.utimesSync(screen, old, old);
+            }
+            const service = new TrmnlService({
+                baseUrl: 'http://127.0.0.1:1', deviceMac: 'AA:BB:CC:DD:EE:FF', apiKey: 'test-key',
+                cacheDir: dir, cacheTimeout: 60000, requestTimeout: 2000, renderTimeout: 5000
+            });
+            const stub = { calls: 0, running: 0, maxRunning: 0, downloads: 0, gates: [], failNext: false };
+            service.fetchDisplayJson = () => {
+                stub.calls++;
+                stub.running++;
+                stub.maxRunning = Math.max(stub.maxRunning, stub.running);
+                const fail = stub.failNext;
+                stub.failNext = false;
+                return new Promise((resolve, reject) => {
+                    stub.gates.push(() => {
+                        stub.running--;
+                        if (fail) reject(new Error('BYOS down'));
+                        else resolve({ image_url: '/screen.png', refresh_rate: 900 });
+                    });
+                });
+            };
+            service.downloadImage = async () => {
+                stub.downloads++;
+                service.ensureCacheDir();
+                fs.writeFileSync(screen, PNG);
+                return screen;
+            };
+            return { service, stub, screen };
+        };
+        const settled = (promise) => {
+            const state = { done: false };
+            state.promise = promise.then((value) => { state.done = true; state.value = value; return value; },
+                (error) => { state.done = true; state.error = error; });
+            return state;
+        };
+        const quiet = (fn) => {
+            const original = console.warn;
+            console.warn = () => {};
+            return fn().finally(() => { console.warn = original; });
+        };
+
+        await quiet(async () => {
+            // a) advance, poll with an old cache, advance, all together: 1 call
+            {
+                const { service, stub } = makeStub('adv-a', { withCache: true });
+                const first = settled(service.forceAdvance());
+                assert(service._inflight !== null, 'a: forceAdvance registers _inflight before its first await');
+                const poll = settled(service.getFormattedTrmnl());
+                const second = settled(service.forceAdvance());
+                await settle();
+                assert(stub.calls === 1, `a: one /api/display call for advance + poll + advance (got ${stub.calls})`);
+                assert(poll.done && poll.value.source === 'expired-cache', `a: the poll is served the old screen at once (${poll.value && poll.value.source})`);
+                stub.gates[0]();
+                await Promise.all([first.promise, second.promise]);
+                assert(first.value && first.value.source === 'api' && second.value && second.value.source === 'api', 'a: both advances resolve with the new screen');
+                assert(stub.calls === 1 && stub.downloads === 1, `a: still one fetch and one download (calls ${stub.calls}, downloads ${stub.downloads})`);
+                await settle();
+                assert(service._inflight === null && service._advancing == null, 'a: nothing left running');
+            }
+
+            // b) a poll's fetch is running, then two advances: 2 calls, one after the other
+            {
+                const { service, stub } = makeStub('adv-b', { withCache: true });
+                const poll = settled(service.getFormattedTrmnl());
+                await settle();
+                assert(stub.calls === 1 && service._inflight !== null, `b: the poll started a fetch (calls ${stub.calls})`);
+                const first = settled(service.forceAdvance());
+                const second = settled(service.forceAdvance());
+                await settle();
+                assert(stub.calls === 1, `b: advances wait for the poll's fetch (calls ${stub.calls})`);
+                stub.gates[0](); // the poll's fetch lands
+                await poll.promise;
+                await settle();
+                assert(stub.calls === 2, `b: then exactly one advance fetch for both advances (calls ${stub.calls})`);
+                assert(!first.done && !second.done, 'b: the advances are still waiting on their own fetch');
+                stub.gates[1]();
+                await Promise.all([first.promise, second.promise]);
+                assert(first.value && second.value, 'b: both advances resolve');
+                assert(stub.calls === 2 && stub.maxRunning === 1, `b: 2 calls, never two at once (calls ${stub.calls}, max ${stub.maxRunning})`);
+                await settle();
+                assert(service._inflight === null && service._advancing == null, 'b: nothing left running');
+            }
+
+            // b2) a poll right as the fetch an advance waits on ends: no overlap.
+            // (The poll reuses the ending fetch's entry, so this guards the invariant,
+            // not the loop in forceAdvance by itself.)
+            {
+                const { service, stub } = makeStub('adv-b2', { withCache: true });
+                const poll1 = settled(service.getFormattedTrmnl());
+                await settle();
+                const advance = settled(service.forceAdvance());
+                await settle();
+                stub.gates[0]();
+                const poll2 = settled(service.getFormattedTrmnl());
+                await Promise.all([poll1.promise, poll2.promise]);
+                for (let i = 0; i < 10 && !advance.done; i++) {
+                    stub.gates.splice(0).forEach((open) => open());
+                    await settle();
+                }
+                assert(advance.value && advance.value.source === 'api', 'b2: the advance resolves');
+                assert(stub.maxRunning === 1, `b2: never two /api/display calls at once (max ${stub.maxRunning})`);
+                await settle();
+                assert(service._inflight === null && service._advancing == null, 'b2: nothing left running');
+            }
+
+            // c) an advance fails, then another: 2 calls, the first rejects
+            {
+                const { service, stub } = makeStub('adv-c', { withCache: true });
+                stub.failNext = true;
+                const first = settled(service.forceAdvance());
+                await settle();
+                stub.gates[0]();
+                await first.promise;
+                assert(first.error && first.error.message === 'BYOS down', `c: the first advance rejects (${first.error && first.error.message})`);
+                assert(service._lastFailureAt > 0, 'c: the failure is memoed, so polls serve the old screen for a while');
+                assert(service._inflight === null && service._advancing == null, 'c: nothing left running after the failure');
+                const second = settled(service.forceAdvance());
+                await settle();
+                assert(stub.calls === 2, `c: the second advance makes its own call despite the memo (calls ${stub.calls})`);
+                stub.gates[1]();
+                await second.promise;
+                assert(second.value && second.value.source === 'api', 'c: the second advance succeeds');
+                assert(service._lastFailureAt === 0, 'c: success clears the failure memo');
+                assert(service._inflight === null && service._advancing == null, 'c: nothing left running');
+            }
+
+            // d) a poll during an advance with no cache file: 1 call, the poll gets the screen
+            {
+                const { service, stub } = makeStub('adv-d', { withCache: false });
+                const advance = settled(service.forceAdvance());
+                const poll = settled(service.getFormattedTrmnl());
+                await settle();
+                assert(stub.calls === 1, `d: one /api/display call (got ${stub.calls})`);
+                assert(!poll.done, 'd: the poll waits for the screen, there is no old one to serve');
+                stub.gates[0]();
+                await Promise.all([advance.promise, poll.promise]);
+                assert(poll.value && poll.value.source === 'api', `d: the poll gets the new screen (${poll.value && poll.value.source})`);
+                assert(advance.value && advance.value.source === 'api', 'd: the advance resolves');
+                assert(stub.calls === 1 && stub.downloads === 1, `d: one fetch, one download (calls ${stub.calls}, downloads ${stub.downloads})`);
+                await settle();
+                assert(service._inflight === null && service._advancing == null, 'd: nothing left running');
+            }
+
+            // e) unconfigured and mock still reject, and leave nothing behind
+            {
+                const unconfigured = new TrmnlService({ cacheDir: freshCacheDir('adv-e1') });
+                let error = null;
+                try { await unconfigured.forceAdvance(); } catch (e) { error = e; }
+                assert(error && error.message === 'TRMNL is not configured', 'e: unconfigured forceAdvance rejects');
+                assert(unconfigured._advancing == null, 'e: nothing left running');
+                const mock = new TrmnlService({ mockData: true, cacheDir: freshCacheDir('adv-e2') });
+                error = null;
+                try { await mock.forceAdvance(); } catch (e) { error = e; }
+                assert(error && error.message === 'TRMNL is not configured', 'e: mock forceAdvance rejects');
+            }
+
+            // f) an older fetch's cleanup must not clear a newer fetch's _inflight
+            {
+                const { service, stub } = makeStub('adv-f', { withCache: true });
+                const older = service.startFetch();
+                const olderHandled = settled(older);
+                const newer = service.startFetch(); // forced overlap: what the cleanup guard protects against
+                const newerHandled = settled(newer);
+                assert(service._inflight === newer, 'f: _inflight holds the newer fetch');
+                stub.gates[0]();
+                await olderHandled.promise;
+                await settle();
+                assert(service._inflight === newer, 'f: the older fetch finishing leaves the newer one registered');
+                stub.gates[1]();
+                await newerHandled.promise;
+                await settle();
+                assert(service._inflight === null, 'f: the newer fetch clears its own entry');
+            }
+        });
+    }
+    console.log();
+
     // Summary
     console.log('═══════════════════════════════════════════\n');
     console.log(`Tests passed: ${testsPassed}`);
