@@ -49,7 +49,7 @@ class FeedHealth {
     /**
      * @param {object} [options]
      * @param {() => number} [options.now]  clock, ms since the epoch
-     * @param {(name: string, entry: object) => void} [options.onReport]
+     * @param {(name: string, entry: object) => void | Promise<unknown>} [options.onReport]
      *   called after each report with a copy of the feed's entry; a throw in it is warned about, never raised
      */
     constructor({ now = Date.now, onReport } = {}) {

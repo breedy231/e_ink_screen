@@ -68,6 +68,8 @@ class PokemonService {
     /**
      * Select today's Pokemon based on context (weather, calendar, holidays)
      * Falls back to date-based selection if no database available
+     *
+     * @param {{ weatherData?: any, calendarData?: any, date?: Date }} [options]
      */
     selectDailyPokemon(options = {}) {
         try {
@@ -206,9 +208,9 @@ class PokemonService {
     /**
      * Get today's Pokemon sprite with contextual selection
      *
-     * @param {Object} context - Context for selection
-     * @param {Object} context.weatherData - Formatted weather data
-     * @param {Object} context.calendarData - Formatted calendar data
+     * @param {Object} [context] - Context for selection
+     * @param {Object} [context.weatherData] - Formatted weather data
+     * @param {Object} [context.calendarData] - Formatted calendar data
      */
     async getTodaysPokemonSprite(context = {}) {
         // Use mock data if enabled
@@ -284,9 +286,9 @@ class PokemonService {
     /**
      * Get formatted Pokemon data for dashboard (with context)
      *
-     * @param {Object} context - Context for selection
-     * @param {Object} context.weatherData - Formatted weather data
-     * @param {Object} context.calendarData - Formatted calendar data
+     * @param {Object} [context] - Context for selection
+     * @param {Object} [context.weatherData] - Formatted weather data
+     * @param {Object} [context.calendarData] - Formatted calendar data
      */
     async getFormattedPokemon(context = {}) {
         const pokemonData = await this.getTodaysPokemonSprite(context);

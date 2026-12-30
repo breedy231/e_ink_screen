@@ -353,5 +353,4 @@ class HoroscopeService {
     }
 }
 
-module.exports = HoroscopeService;
-module.exports.dateFromTitle = dateFromTitle;
+module.exports = Object.assign(HoroscopeService, { dateFromTitle });

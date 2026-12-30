@@ -1083,8 +1083,7 @@ Endpoints:
 }
 
 // Export for use as module
-module.exports = LocalDashboardServer;
-module.exports.batteryLevelFromQuery = batteryLevelFromQuery;
+module.exports = Object.assign(LocalDashboardServer, { batteryLevelFromQuery });
 
 // Run if called directly
 if (require.main === module) {

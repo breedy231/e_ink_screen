@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-nocheck -- spec 94 only; spec 95 removes this and fixes the errors
 
 const { createCanvas, loadImage } = require('canvas');
 const fs = require('fs');

@@ -117,7 +117,9 @@ class CalendarService {
         const url = String(this.calendarUrl).trim().replace(/^webcal:\/\//i, 'https://');
         // On failure, throw a fixed-phrase error with no `cause`: the library's
         // message and cause can hold the private calendar address.
-        const data = await ical.async.fromURL(url, { signal: AbortSignal.timeout(this.requestTimeout) })
+        const request = /** @type {Promise<any>} */ (/** @type {unknown} */ ( // any: node-ical types this form as void; it returns a promise
+            ical.async.fromURL(url, { signal: AbortSignal.timeout(this.requestTimeout) })));
+        const data = await request
             .catch((error) => { throw new Error(safeFetchError(error)); });
         const events = Object.values(data).filter(e => e.type === 'VEVENT');
         // Expand timed repeats over today..today+8 (see expansionWindow).
@@ -569,5 +571,4 @@ class CalendarService {
     }
 }
 
-module.exports = CalendarService;
-module.exports.safeFetchError = safeFetchError;
+module.exports = Object.assign(CalendarService, { safeFetchError });

@@ -19,6 +19,7 @@ slow, grayscale, and battery powered.
 ```bash
 cd server && npm test                 # the harness runs this
 cd server && npm run test:nodeps      # fastest subset; run it first while iterating
+cd server && npm run typecheck        # tsc over server/*.js (checkJs)
 sh -n kindle/*.sh                     # only if you touched a Kindle script
 ```
 

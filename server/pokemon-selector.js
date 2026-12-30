@@ -332,10 +332,10 @@ class PokemonSelector {
     /**
      * Select today's Pokemon based on context
      *
-     * @param {Object} options
-     * @param {Object} options.weatherData - Formatted weather data
-     * @param {Object} options.calendarData - Formatted calendar data
-     * @param {Date} options.date - Override date (for testing)
+     * @param {Object} [options]
+     * @param {Object} [options.weatherData] - Formatted weather data
+     * @param {Object} [options.calendarData] - Formatted calendar data
+     * @param {Date} [options.date] - Override date (for testing)
      * @returns {Object} Selected Pokemon { id, name, types, reason }
      */
     selectPokemon(options = {}) {

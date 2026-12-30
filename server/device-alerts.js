@@ -72,7 +72,9 @@ class DeviceAlertRegistry {
      *   lazily — a device that dies and never checks in again must still be
      *   able to go stale, which a lazily-created entry could never do.
      * @param {object} [opts.profiles] device id -> profile, for tests.
-     * @param {object} [opts.alertConfig] thresholds passed to the state machines.
+     * @param {{ staleThresholdMs?: number, activeHoursStart?: number, activeHoursEnd?: number,
+     *   timezone?: string, bedtimeSafeLevel?: number, bedtimeWindowStart?: number }} [opts.alertConfig]
+     *   thresholds passed to the state machines.
      */
     constructor({ monitored = [DEFAULT_DEVICE_ID], profiles = DEVICE_PROFILES, alertConfig = {} } = {}) {
         this.profiles = profiles;

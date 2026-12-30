@@ -179,6 +179,9 @@ cd server && npm test
 # Lint (ESLint, server/*.js)
 cd server && npm run lint
 
+# Type-check (tsc checkJs over server/*.js; tests and dashboard-engine.js are not yet covered)
+cd server && npm run typecheck
+
 # Render layouts locally (no network/device needed)
 cd server && node generate-flexible-dashboard.js wild-swiss --mock
 node generate-flexible-dashboard.js --list

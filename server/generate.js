@@ -125,7 +125,13 @@ function createServices(options = {}) {
  * "unavailable" state rather than failing the whole dashboard.
  *
  * @param {string} layoutName  Layout JSON basename (e.g. 'wild-swiss')
- * @param {object} opts
+ * @param {{
+ *   services?: any,
+ *   deviceStats?: any,
+ *   mockData?: boolean,
+ *   showGrid?: boolean,
+ *   log?: (message: string, level?: string) => void
+ * }} [opts]
  *   services:    { weather, pokemon, calendar } service instances (optional)
  *   deviceStats: device stats object from the caller (server: query params)
  *   mockData:    build mock services when none are passed
@@ -322,7 +328,7 @@ function optimizeForEink(imageBuffer, log = console.log, options = {}) {
                 }
             });
 
-            python.on('error', (error) => {
+            python.on('error', (/** @type {NodeJS.ErrnoException} */ error) => {
                 if (settle(imageBuffer, { ok: false, reason: `spawn error: ${error.code || error.message}` })) {
                     log(`Python spawn error (${pythonBin}): ${error.message}`, 'ERROR');
                 }
