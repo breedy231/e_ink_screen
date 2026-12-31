@@ -32,6 +32,22 @@ const PERSONAL_TIME = new Date('2026-09-12T18:00:00Z'); // Saturday 1pm
 const WORK_TIME = new Date('2026-09-16T16:00:00Z');     // Wednesday 11am
 const EVENING_TIME = new Date('2026-09-16T23:30:00Z');  // Wednesday 6:30pm
 
+// The reply for "no token, or a failed fetch and no usable cache" (spec 100).
+// The unmodified BYOS recipes print `content` in every size, compare
+// counts.overdue / counts.total as numbers, and print counts.today as text.
+function assertUnavailable(r, label) {
+    assert(r.tasks.length === 1 &&
+        JSON.stringify(r.tasks[0]) === JSON.stringify({
+            content: 'Tasks unavailable', project: null, priority: 4, time: null, isOverdue: false
+        }), `${label}: exactly the one "Tasks unavailable" task`);
+    assert(r.tasks.length === 1 && r.tasks[0].content.length <= 20, `${label}: content fits the 20-character quadrant cut`);
+    assert(r.counts.overdue === 0 && r.counts.total === 0 && r.counts.today === '?', `${label}: counts overdue 0, total 0, today "?"`);
+    assert(typeof r.counts.overdue === 'number' && typeof r.counts.total === 'number', `${label}: overdue and total stay numbers`);
+    assert(r.context === 'unavailable', `${label}: context unavailable`);
+    assert(r.source === 'unavailable', `${label}: source unavailable`);
+    assert(typeof r._timestamp === 'number', `${label}: has _timestamp`);
+}
+
 async function runTests() {
     console.log('\n🧪 Running TodoistService Tests\n');
 
@@ -169,8 +185,17 @@ async function runTests() {
 
     console.log('\nUnconfigured:');
     const noToken = new TodoistService({ apiToken: null, cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'todoist-test-')) });
+    noToken.apiToken = null; // `apiToken: null` falls back to config (the shell's TODOIST_API_TOKEN); force it off
     const fallback = await noToken.getTodoistData();
-    assert(fallback.source === 'fixture', 'missing token falls through to fixture');
+    assertUnavailable(fallback, 'missing token and no cache');
+    assert(fallback.source !== 'fixture', 'missing token never serves the sample tasks');
+
+    console.log('\nuseFixtures still serves the fixture (spec 100):');
+    {
+        const fx = await new TodoistService({ useFixtures: true }).getTodoistData();
+        assert(fx.source === 'fixture' && fx.tasks.length > 0, 'useFixtures: true -> source fixture, sample tasks');
+        assert(!fx.tasks.some(t => t.content === 'Tasks unavailable'), 'fixture has no unavailable placeholder');
+    }
 
     console.log('\nformatDueTime:');
     assert(service.formatDueTime('2026-09-14T') === null, 'empty time part -> null');
@@ -286,12 +311,42 @@ async function runTests() {
             assert(r.source === 'expired-cache' && r.tasks.length === 1 && /^good-/.test(r.tasks[0].content), 'bad 200 body -> expired cache with the good data');
             assert(fs.readFileSync(t.file, 'utf8') === before, 'good cache file content unchanged');
 
-            // Bad 200 body, no cache: fixture, nothing written
+            // Bad 200 body, no cache: unavailable, nothing written
             t = mk();
             t.svc.httpGetJson = async () => ({ error: 'x' });
             r = await t.svc.getTodoistData();
-            assert(r.source === 'fixture', 'bad 200 body, no cache -> fixture');
+            assertUnavailable(r, 'bad 200 body, no cache');
             assert(!fs.existsSync(t.file), 'no cache file written');
+
+            // Failed fetch, no cache: unavailable, nothing written
+            t = mk();
+            t.svc.httpGetJson = async () => { throw new Error('down'); };
+            r = await t.svc.getTodoistData();
+            assertUnavailable(r, 'failed fetch, no cache');
+            assert(!fs.existsSync(t.file), 'no cache file written after a failed fetch');
+
+            // Failed fetch, good fresh cache: the cache, not the placeholder
+            t = mk();
+            fs.writeFileSync(t.file, JSON.stringify(GOOD_RAW));
+            t.svc.httpGetJson = async () => { throw new Error('down'); };
+            r = await t.svc.getTodoistData();
+            assert(r.source === 'cache' && r.tasks.length === 1 && /^good-/.test(r.tasks[0].content), 'good fresh cache still served');
+
+            // Failed fetch, good old cache: the expired cache
+            t = mk();
+            fs.writeFileSync(t.file, JSON.stringify(GOOD_RAW));
+            fs.utimesSync(t.file, old, old);
+            t.svc.httpGetJson = async () => { throw new Error('down'); };
+            r = await t.svc.getTodoistData();
+            assert(r.source === 'expired-cache' && r.tasks.length === 1 && /^good-/.test(r.tasks[0].content), 'failed fetch with a good old cache still serves it');
+
+            // A good reply with nothing due: a real empty list, numeric counts
+            t = mk();
+            t.svc.httpGetJson = async () => ({ results: [] });
+            r = await t.svc.getTodoistData();
+            assert(r.source === 'api' && Array.isArray(r.tasks) && r.tasks.length === 0, 'nothing due -> tasks: []');
+            assert(r.counts.overdue === 0 && r.counts.today === 0 && r.counts.total === 0, 'nothing due -> numeric counts, not "?"');
+            assert(r.context === 'work' || r.context === 'personal', 'nothing due -> real context, not unavailable');
         } finally {
             console.warn = warn;
         }
@@ -321,7 +376,7 @@ async function runTests() {
         let t = makeSvc();
         t.svc.fetchTasksAndProjects = async () => BAD;
         let r = await t.svc.getTodoistData();
-        assert(r.source === 'fixture', 'bad API shape, no cache -> fixture');
+        assertUnavailable(r, 'bad API shape, no cache');
         assert(!fs.existsSync(t.file), 'bad payload not written to cache');
 
         // 2. Good (expired) cache, bad API shape
@@ -339,7 +394,7 @@ async function runTests() {
         fs.writeFileSync(t.file, JSON.stringify(BAD));
         t.svc.fetchTasksAndProjects = async () => { throw new Error('down'); };
         r = await t.svc.getTodoistData();
-        assert(r.source === 'fixture', 'fresh bad cache + API down -> fixture, no throw');
+        assertUnavailable(r, 'fresh bad cache + API down (no throw)');
 
         // 4. Expired bad cache, API rejects
         t = makeSvc();
@@ -347,7 +402,7 @@ async function runTests() {
         fs.utimesSync(t.file, old, old);
         t.svc.fetchTasksAndProjects = async () => { throw new Error('down'); };
         r = await t.svc.getTodoistData();
-        assert(r.source === 'fixture', 'expired bad cache + API down -> fixture, no throw');
+        assertUnavailable(r, 'expired bad cache + API down (no throw)');
 
         // 5. Fresh bad cache, API good: bad cache is skipped, API used and cache repaired
         t = makeSvc();

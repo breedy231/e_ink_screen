@@ -100,7 +100,7 @@ module.exports = {
     CTA_TRAIN_API_KEY: process.env.CTA_TRAIN_API_KEY || null,
     TRANSIT_CACHE_TTL_MS: parseInt(process.env.TRANSIT_CACHE_TTL_MS, 10) || 5 * 60 * 1000,
 
-    // Todoist — unset token = todoist-service.js serves fixtures.
+    // Todoist — unset token (and no cache) = todoist-service.js shows "Tasks unavailable"; never sample tasks.
     TODOIST_API_TOKEN: process.env.TODOIST_API_TOKEN || null,
     TODOIST_CACHE_TTL_MS: parseInt(process.env.TODOIST_CACHE_TTL_MS, 10) || 10 * 60 * 1000,
 
