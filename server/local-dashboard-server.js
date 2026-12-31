@@ -763,16 +763,15 @@ class LocalDashboardServer {
     }
 
     async getCalendarForApi() {
-        // Unconfigured -> mock rather than empty, matching the other tile
-        // services where "no credentials yet" still renders a real-looking
-        // screen (the source field says which it is).
         const calendar = this.services.calendar;
-        const data = await calendar.getCalendarData();
-        const formatted = calendar.formatForDashboard(
-            data.source === 'unconfigured'
-                ? { _source: 'mock', ...calendar.getMockCalendarData() }
-                : data
-        );
+        const formatted = calendar.formatForDashboard(await calendar.getCalendarData());
+        if (formatted.source === 'unavailable' || formatted.source === 'unconfigured') {
+            // The BYOS recipes print "Nothing scheduled." for empty lists, which
+            // reads as a free day. One entry they print as it is says what is
+            // true. Added here only: the service and native layouts never see it.
+            const notice = () => [{ time: '', name: 'Calendar unavailable', allDay: false }];
+            return { ...formatted, today: notice(), tomorrow: notice(), upcoming: [], _timestamp: Date.now() };
+        }
         return { ...formatted, _timestamp: Date.now() };
     }
 

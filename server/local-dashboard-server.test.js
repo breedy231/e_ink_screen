@@ -355,7 +355,7 @@ async function main() {
             // Whole chains, offline: unreachable sources fall to fixtures/empty/null.
             s.calendar.calendarUrl = 'http://127.0.0.1:1/x.ics';
             s.calendar.fetchCalendarData = async () => { throw new Error('offline'); };
-            assertEquals((await s.calendar.getCalendarData())._source, 'mock', 'calendar: fetch failure falls to mock');
+            assertEquals((await s.calendar.getCalendarData())._source, 'unavailable', 'calendar: fetch failure with no cache is unavailable, not mock');
             s.todoist.useFixtures = true;
             assertEquals((await s.todoist.getTodoistData()).source, 'fixture', 'todoist: fixture');
             s.fitness.useFixtures = true;
@@ -375,6 +375,56 @@ async function main() {
         }
         check(!fs.existsSync(path.join(root, 'trmnl', 'screen.png')), 'a failed fetch left no screen behind');
         check(!fs.existsSync(path.join(root, 'calendar_cache.json')), 'a failed calendar fetch cached nothing');
+    }
+
+    console.log('\nTest 3i: /api/calendar never shows sample events or a failure as a free day');
+    {
+        const quiet = console.warn;
+        console.warn = () => {};
+        try {
+            const MARKER = { time: '', name: 'Calendar unavailable', allDay: false };
+            const json = (res) => JSON.parse(text(res));
+            const serverFor = (name, setup) => {
+                const s = makeServer({ cacheRoot: path.join(CACHE_ROOT, name) });
+                s.services.calendar.calendarUrl = 'https://calendar.invalid/x.ics';
+                setup(s.services.calendar);
+                return s;
+            };
+            const expectMarker = (body, label) => {
+                assertEquals(JSON.stringify(body.today), JSON.stringify([MARKER]), `${label}: today is the one unavailable entry`);
+                assertEquals(JSON.stringify(body.tomorrow), JSON.stringify([MARKER]), `${label}: tomorrow is the one unavailable entry`);
+                assertEquals(JSON.stringify(body.upcoming), '[]', `${label}: upcoming is empty`);
+            };
+
+            // No CALENDAR_URL
+            const unconfigured = serverFor('api-cal-unconfigured', (c) => { c.calendarUrl = ''; });
+            let body = json(await get(unconfigured, '/api/calendar'));
+            assertEquals(body.source, 'unconfigured', 'no CALENDAR_URL: source unconfigured');
+            expectMarker(body, 'no CALENDAR_URL');
+            check(!JSON.stringify(body).includes('Piano') && !JSON.stringify(body).includes('Dentist'), 'no CALENDAR_URL: no sample events');
+
+            // Failing fetch, no cache
+            const failing = serverFor('api-cal-failing', (c) => {
+                c.fetchCalendarData = async () => { throw new Error('offline'); };
+            });
+            body = json(await get(failing, '/api/calendar'));
+            assertEquals(body.source, 'unavailable', 'failed fetch, no cache: source unavailable');
+            expectMarker(body, 'failed fetch, no cache');
+
+            // The service itself never carries the entry (native layouts and the night screen read it)
+            const raw = await failing.services.calendar.getFormattedCalendar();
+            assertEquals(raw.today.length + raw.tomorrow.length + raw.upcoming.length, 0, 'the service result has no marker entry');
+
+            // Working, empty calendar: empty lists, no marker
+            const working = serverFor('api-cal-working', (c) => {
+                c.fetchCalendarData = async () => ({ events: [], _source: 'api', _timestamp: Date.now() });
+            });
+            body = json(await get(working, '/api/calendar'));
+            assertEquals(body.source, 'api', 'working empty calendar: source api');
+            assertEquals(JSON.stringify([body.today, body.tomorrow, body.upcoming]), '[[],[],[]]', 'working empty calendar: empty lists, no marker');
+        } finally {
+            console.warn = quiet;
+        }
     }
 
     // ---- cache key --------------------------------------------------------

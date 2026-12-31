@@ -199,7 +199,26 @@ async function main() {
         const none = makeService();
         none.fetchCalendarData = async () => { throw new Error('network down'); };
         const fallback = await quietly(() => none.getCalendarData());
-        assertEquals(fallback._source, 'mock', 'fetch fails with no cache: mock (pinned as is)');
+        assertEquals(fallback._source, 'unavailable', 'fetch fails with no cache: unavailable');
+        assertEquals(fallback.source, 'unavailable', 'fetch fails with no cache: source is unavailable');
+        check(fallback.today.length === 0 && fallback.tomorrow.length === 0 && fallback.upcoming.length === 0,
+            'fetch fails with no cache: three empty lists, no made-up events');
+        const fallbackFormatted = none.formatForDashboard(fallback);
+        assertEquals(fallbackFormatted.source, 'unavailable', 'formatForDashboard hands on source unavailable');
+        check(fallbackFormatted.today.length === 0, 'formatForDashboard: still no events');
+
+        // fetch fails, good OLD cache: the cache still wins over the fallback
+        const cachedSvc = makeService();
+        cachedSvc.fetchCalendarData = async () => input([ev('kept', '2026-10-16T10:00:00-05:00', '2026-10-16T11:00:00-05:00')]);
+        await cachedSvc.getCalendarData();
+        const aged = new Date(Date.now() - 2 * 60 * 60 * 1000);
+        fs.utimesSync(cachedSvc.getCacheFilePath(), aged, aged); // past the 15 minutes: the fetch is tried
+        let triedFetch = false;
+        cachedSvc.fetchCalendarData = async () => { triedFetch = true; throw new Error('network down'); };
+        const kept = await quietly(() => cachedSvc.getCalendarData());
+        check(triedFetch, 'old cache: the fetch was tried');
+        check(kept._source === 'expired-cache' && kept.events[0].summary === 'kept',
+            'failed fetch with an old cache: the cache is served, not the fallback');
     }
 
     // ---- Chicago calendar days, DST change days, all-day events ----
@@ -1018,7 +1037,7 @@ async function main() {
                 const warnings = await collectWarnings(async () => { data = await service.getCalendarData(); });
                 check(warnings.length >= 1, `${label}: the failure is logged`);
                 check(!warnings.join('\n').includes('SECRETTOKEN'), `${label}: no log line has the token`, warnings.join(' | '));
-                assertEquals(data._source, 'mock', `${label}: still falls back (no cache)`);
+                assertEquals(data._source, 'unavailable', `${label}: still falls back (no cache)`);
             }
         }
 
@@ -1086,7 +1105,8 @@ async function main() {
         bare.fetchCalendarData = torn.fetchCalendarData;
         const a = await quietly(() => torn.getCalendarData());
         const b = await quietly(() => bare.getCalendarData());
-        assertEquals(a._source, 'mock', 'torn cache file + failed fetch: mock events');
+        assertEquals(a._source, 'unavailable', 'torn cache file + failed fetch: unavailable');
+        check(a.today.length === 0 && a.tomorrow.length === 0 && a.upcoming.length === 0, 'torn cache file + failed fetch: empty lists');
         check(JSON.stringify(a.today) === JSON.stringify(b.today), 'same as no cache at all');
 
         // No .tmp after a write; file name unchanged.
@@ -1129,8 +1149,9 @@ async function main() {
             threw = true;
         }
         check(!threw && formatted && Array.isArray(formatted.today), 'fresh {} cache + failed fetch: getFormattedCalendar does not throw');
-        // Current behavior, not a decision: see Specs/draft-calendar-failure-fallback.md.
-        assertEquals(formatted && formatted.source, 'mock', 'and shows the mock events (open question, unchanged)');
+        assertEquals(formatted && formatted.source, 'unavailable', 'and says the calendar is unavailable');
+        check(formatted && formatted.today.length === 0 && formatted.tomorrow.length === 0 && formatted.upcoming.length === 0,
+            'with empty lists, no made-up events');
 
         // A cache with a bad entry is refused too (formatForDashboard reads event.start).
         for (const bad of [{ events: [null] }, { events: ['x'] }, { events: [{ summary: 'no start' }] }]) {

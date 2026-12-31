@@ -162,5 +162,70 @@ assertEquals(parsed.tasks[0].isOverdue, false, 'a task due today is not overdue 
 global.Date = RealDate;
 Date.now = realNow;
 
-console.log(`\n${testsPassed} passed, ${testsFailed} failed`);
-process.exit(testsFailed > 0 ? 1 : 0);
+console.log('\nTest 8: calendarUnavailable');
+{
+    const unavailable = { today: [], tomorrow: [], upcoming: [], source: 'unavailable' };
+    const working = { today: [], tomorrow: [], upcoming: [], source: 'api' };
+    const unconfigured = { today: [], tomorrow: [], upcoming: [], source: 'unconfigured' };
+    assertEquals(buildNightModel({ now: TEN_PM, timeZone: TZ, calendar: unavailable }).calendarUnavailable, true, 'unavailable calendar: true');
+    assertEquals(buildNightModel({ now: TEN_PM, timeZone: TZ, calendar: working }).calendarUnavailable, false, 'empty working calendar: false');
+    assertEquals(buildNightModel({ now: TEN_PM, timeZone: TZ, calendar: unconfigured }).calendarUnavailable, false, 'unconfigured calendar: false');
+    assertEquals(buildNightModel({ now: TEN_PM, timeZone: TZ, calendar }).calendarUnavailable, false, 'calendar with no source: false');
+    assertEquals(buildNightModel({ now: TEN_PM, timeZone: TZ }).calendarUnavailable, false, 'no calendar argument: false');
+    assertEquals(buildNightModel({ now: TEN_PM, timeZone: TZ, calendar: unavailable }).events.length, 0, 'unavailable calendar: no events');
+}
+
+// Stub context that records every fillText; any other canvas call is a no-op.
+async function recordTexts(type, config, bounds) {
+    const { COMPONENT_REGISTRY } = require('./dashboard-engine');
+    const texts = [];
+    const props = {};
+    const ctx = new Proxy(props, {
+        get(target, prop) {
+            if (prop === 'fillText') return (text) => { texts.push(String(text)); };
+            if (prop === 'measureText') return (text) => ({ width: String(text).length * 8 });
+            if (prop in target) return target[prop];
+            return () => {};
+        },
+        set(target, prop, value) { target[prop] = value; return true; }
+    });
+    const component = new COMPONENT_REGISTRY[type]({ padding: 0, ...config });
+    await component.render(ctx, bounds);
+    return texts;
+}
+
+(async () => {
+    console.log('\nTest 9: calendar components say "Calendar unavailable", not a free day');
+    const unavailable = { today: [], tomorrow: [], upcoming: [], source: 'unavailable' };
+    const working = { today: [], tomorrow: [], upcoming: [], source: 'api' };
+    const portrait = { x: 0, y: 0, width: 600, height: 800 };
+    const strip = { x: 0, y: 0, width: 600, height: 300 };
+
+    let texts = await recordTexts('calendar', { calendarData: unavailable }, strip);
+    assertEquals(texts.includes('Calendar unavailable'), true, 'CalendarComponent: unavailable says so');
+    assertEquals(texts.includes('No events'), false, 'CalendarComponent: unavailable does not say No events');
+    texts = await recordTexts('calendar', { calendarData: working }, strip);
+    assertEquals(texts.includes('No events'), true, 'CalendarComponent: a working empty calendar still says No events');
+    assertEquals(texts.includes('Calendar unavailable'), false, 'CalendarComponent: a working empty calendar is not unavailable');
+
+    texts = await recordTexts('swiss-poster', { calendarData: unavailable }, portrait);
+    assertEquals(texts.includes('Calendar unavailable'), true, 'SwissPoster: unavailable says so');
+    assertEquals(texts.includes('TODAY') || texts.includes('TOMORROW'), false, 'SwissPoster: no TODAY/TOMORROW columns');
+    assertEquals(texts.includes('No events'), false, 'SwissPoster: no "No events"');
+    assertEquals(texts.some(t => t.startsWith('"')), true, 'SwissPoster: the quote below still draws');
+    texts = await recordTexts('swiss-poster', { calendarData: working }, portrait);
+    assertEquals(texts.includes('TODAY') && texts.includes('TOMORROW'), true, 'SwissPoster: a working calendar keeps its columns');
+    assertEquals(texts.includes('Calendar unavailable'), false, 'SwissPoster: a working calendar is not unavailable');
+
+    texts = await recordTexts('night', { calendarData: unavailable }, portrait);
+    assertEquals(texts.includes('Calendar unavailable'), true, 'NightComponent: unavailable says so');
+    assertEquals(texts.includes('Nothing on the calendar'), false, 'NightComponent: unavailable is not a free day');
+    texts = await recordTexts('night', { calendarData: working }, portrait);
+    assertEquals(texts.includes('Nothing on the calendar'), true, 'NightComponent: a working empty calendar says Nothing on the calendar');
+
+    console.log(`\n${testsPassed} passed, ${testsFailed} failed`);
+    process.exit(testsFailed > 0 ? 1 : 0);
+})().catch((error) => {
+    console.error('Test run crashed:', error);
+    process.exit(1);
+});

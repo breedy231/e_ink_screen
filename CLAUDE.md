@@ -318,9 +318,10 @@ fact that the admin UI's CodeMirror editor cannot be driven programmatically.
 matching Pi endpoint (`/api/todoist`, `/api/calendar`, `/api/fitness`,
 `/api/rss` — services follow the transit-service fallback-chain pattern).
 Fitness (FitLocal prod) and RSS (`last_digest.json` from the Mac's :8765
-server) are live; **Todoist and Calendar serve fixture/mock until
-`TODOIST_API_TOKEN` and `CALENDAR_URL` land in the Pi's `.env`**. The device
-now runs two scheduled playlists (`scripts/setup-byos-playlists.sh`, safe to
+server) are live; **Todoist serves its fixture until `TODOIST_API_TOKEN` lands
+in the Pi's `.env`; Calendar never serves sample events outside `mockData` previews —
+with no `CALENDAR_URL`, or a failed fetch and no cache, `/api/calendar` returns a
+single "Calendar unavailable" entry**. The device now runs two scheduled playlists (`scripts/setup-byos-playlists.sh`, safe to
 re-run): **Morning** 06:00–11:00 (Zen+Weather|CTA mashup, Fitness, Todoist)
 and **Day & Evening** 11:00–22:00 (Calendar, Todoist, RSS, mashup);
 "Main Rotation" and "test" are deactivated. Alias rendering is enabled on
