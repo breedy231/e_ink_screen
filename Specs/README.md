@@ -96,3 +96,28 @@ runs each new check as soon as its script or config exists.
 | 94 | type-check `server/*.js`, except `dashboard-engine.js` | - |
 | 95 | type-check `dashboard-engine.js` | 94 |
 | 96 | ruff and mypy for the Python scripts | - |
+
+## Batch of 2026-12-30 (97-107): no sample data on the wall
+
+Specs 97-99 are named `097`-`099` so that they sort before `100`.
+
+| step | what | needs |
+| :- | :- | :- |
+| 97 | `requirements.txt` is part of the code id | - |
+| 98 | only desk Kindle renders count for "cannot draw" | - |
+| 99 | calendar: no made-up events | - |
+| 100 | Todoist: no made-up tasks | - |
+| 101 | weather: no made-up forecast | - |
+| 103 | RSS: no made-up headlines | - |
+| 104 | Fitness zero target; Fitness and CTA recipes say "unavailable" (push by hand) | - |
+| 105 | a digest over 48 hours old alerts | 103 |
+| 106 | night screen keeps numbers in event titles | - |
+| 107 | error texts hide file paths | - |
+
+## Decisions (do not re-propose)
+
+- 2026-12-30: a feed with no real data says "unavailable", never sample data, and never looks like an empty day. Sample
+  data is only for `--mock` and `useFixtures`. FitLocal and CTA wait for a recipe push
+  (`draft-fitness-no-sample-numbers.md`, `draft-transit-no-sample-arrivals.md`). The horoscope recipe is not
+  imported and already marks sample data, so it stays as it is.
+- 2026-12-30: until the kitchen screen is live, only desk Kindle renders raise "Dashboard cannot draw".
