@@ -5,7 +5,6 @@ server/pokemon-service.js:108 raw sprite file name ignores spriteType, so switch
 server/pokemon-service.js:~182 optimizeForEink builds a shell string for exec; execFile would let the 30s timeout kill Python itself, not just sh
 server/http-get.js redirect: an https-to-http downgrade is followed (only the configurable horoscope feed URL could hit it)
 server/feed-alert.js:29 says weather is asked once a night, but under TRMNL_MODE=only the native layouts are not rendered and there is no /api/weather route: check /health feeds.weather on the Pi; the weather MIN_FAILURES rule may never fire
-- server/local-dashboard-server.js:488 render health is one global record: a failed or good ?device=kitchen render counts against the v0 wall; spec 82's "Dashboard cannot draw" alert now fires on it too (a broken kitchen render alerts as if the v0 wall were down); decide per-device (needs Brendan).
-- server/feed-health.js:27 safeErrorText only hides scheme:// addresses; an error text with a bare host/path (no scheme) would reach /health.
-- server/feed-health.js:27 (safeErrorText): strips only scheme:// addresses, so file paths in Python/OS error text (optimizer reason from spec 81) show on /health; consider stripping absolute paths.
+- server/feed-health.js safeErrorText: an error text with a bare host (no scheme) would reach /health (file paths: spec 107).
 - server/dashboard-engine.js:1725 ctx.textRenderingOptimization is not a node-canvas property (not in its typings); the assignment is probably a no-op. Spec 95 left it and put a @ts-expect-error on it; decide whether to delete the line.
+- server/feed-cache.js expired cache has no age limit: after a long outage CTA countdowns all drop ("No departures right now") and a calendar cache over 7 days old can show empty days; both look like real quiet, not a failure.
