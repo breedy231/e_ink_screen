@@ -5,7 +5,11 @@
  * says which code it runs; compare this id on the Mac and on the Pi.
  *
  * Hashed: top-level *.js (not *.test.js, not eslint.config.js), top-level *.py
- * (not test_*), top-level *.json, and every file under layouts/ and fixtures/.
+ * (not test_*), top-level *.json, the top-level requirements.txt (not
+ * requirements-dev.txt, no other .txt), and every file under layouts/ and fixtures/.
+ * The id says which requirements.txt the Pi has, not that its packages are
+ * installed: deploy-to-pi.sh copies the file and installs nothing, so a matching
+ * id still does not mean the Python packages match.
  * Skipped at every level: names that start with a dot (a rule of this file,
  * not of the deploy), and what deploy-to-pi.sh does not copy (node_modules,
  * node_modules.prev, cache, *.log).
@@ -32,6 +36,7 @@ function isSkippedName(name) {
 function isTopLevelCodeFile(name) {
     if (name.endsWith('.js')) return !name.endsWith('.test.js') && name !== 'eslint.config.js';
     if (name.endsWith('.py')) return !name.startsWith('test_');
+    if (name === 'requirements.txt') return true;
     return name.endsWith('.json');
 }
 

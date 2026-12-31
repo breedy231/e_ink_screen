@@ -93,6 +93,23 @@ try {
     check(computeCodeId(makeDir(withBase({ 'a.js': null }))).id !== base.id, 'a removed .js gives a new id');
     check(computeCodeId(makeDir(withBase({ 'extra.json': '{}' }))).files === base.files + 1, 'an added .json is counted');
 
+    // requirements.txt is the one .txt file that counts (deploy-to-pi.sh copies it).
+    const withReqs = withBase({ 'requirements.txt': 'pillow==10.0.0\n' });
+    const reqsResult = computeCodeId(makeDir(withReqs));
+    check(reqsResult.id !== base.id && reqsResult.files === base.files + 1, 'an added requirements.txt gives a new id and is counted', JSON.stringify(reqsResult));
+    const reqsChanged = computeCodeId(makeDir(withBase({ 'requirements.txt': 'pillow==10.0.1\n' })));
+    check(reqsChanged.id !== reqsResult.id, 'changing the content of requirements.txt gives a new id');
+    const reqsOther = computeCodeId(makeDir({ ...withReqs, 'requirements-dev.txt': 'pytest\n', 'notes.txt': 'a\n' }));
+    check(reqsOther.id === reqsResult.id && reqsOther.files === reqsResult.files, 'requirements-dev.txt and notes.txt do not count', JSON.stringify(reqsOther));
+    const devChanged = computeCodeId(makeDir({ ...withReqs, 'requirements-dev.txt': 'pytest\n' }));
+    const devChanged2 = computeCodeId(makeDir({ ...withReqs, 'requirements-dev.txt': 'pytest\nruff\n' }));
+    check(devChanged.id === devChanged2.id, 'changing requirements-dev.txt does not change the id');
+    const notesChanged = computeCodeId(makeDir({ ...withReqs, 'notes.txt': 'a\n' }));
+    const notesChanged2 = computeCodeId(makeDir({ ...withReqs, 'notes.txt': 'b\n' }));
+    check(notesChanged.id === reqsResult.id && notesChanged2.id === reqsResult.id, 'adding or changing notes.txt does not change the id');
+    const subReqs = computeCodeId(makeDir(withBase({ 'sub/requirements.txt': 'x\n', 'other/requirements.txt': 'y\n' })));
+    check(subReqs.id === base.id && subReqs.files === base.files, 'a requirements.txt in a subfolder outside layouts/ and fixtures/ does not count', JSON.stringify(subReqs));
+
     // Things that must not count.
     const ignored = {
         'a.test.js': 'test',
