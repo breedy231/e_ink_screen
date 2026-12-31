@@ -12,11 +12,29 @@ const { reporterFor } = require('./feed-health');
  * last_digest.json, served by its http.server on the Mac (plain HTTP,
  * LAN). The digest regenerates nightly at 17:00 CT, so "stale" here is
  * normal for most of the day — `generated` ships through so the recipe
- * can show data age. Same cache + fallback chain as transit-service.js.
+ * can show data age. Same cache + fallback chain as transit-service.js, but
+ * the last step is a "Digest unavailable" placeholder, never sample stories
+ * (the fixture is served only with `useFixtures`, for mock previews).
  */
 
 const MAX_THEMES = 4;
 const MAX_ITEMS_PER_THEME = 3;
+
+/**
+ * The reply when there is no digest address, or the fetch failed and no cache
+ * can be used. Shaped so the BYOS RSS recipes, unmodified, say so: every size
+ * prints the theme titles, and the two counts are only printed (so '?' is
+ * safe, where an empty digest would read as "0 more stories").
+ */
+function unavailableData() {
+    return {
+        generated: null,
+        lead: null,
+        themes: [{ title: 'Digest unavailable', summary: '', items: [] }],
+        alsoCount: '?',
+        watchCount: '?'
+    };
+}
 
 class RssService {
     constructor(options = {}) {
@@ -116,6 +134,7 @@ class RssService {
                 }
             });
             if (value) return { ...value, source, _timestamp: Date.now() };
+            return { ...unavailableData(), source: 'unavailable', _timestamp: Date.now() };
         }
 
         return { ...this.parseDigest(this.loadFixture()), source: 'fixture', _timestamp: Date.now() };

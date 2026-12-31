@@ -362,7 +362,7 @@ async function main() {
             assertEquals((await s.fitness.getFitnessData()).source, 'fixture', 'fitness: fixture');
             s.rss.digestUrl = 'http://127.0.0.1:1/last_digest.json';
             s.rss.requestTimeout = 500;
-            assertEquals((await s.rss.getRssData()).source, 'fixture', 'rss: dead digest URL falls to fixture');
+            assertEquals((await s.rss.getRssData()).source, 'unavailable', 'rss: dead digest URL with no cache is unavailable, not the fixture');
             s.horoscope.useFixtures = true;
             check(await s.horoscope.getHoroscopeData(new Date()), 'horoscope: fixture');
             s.trmnl.baseUrl = 'http://127.0.0.1:1';
