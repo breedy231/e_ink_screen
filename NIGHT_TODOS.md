@@ -10,3 +10,4 @@ server/feed-alert.js:29 says weather is asked once a night, but under TRMNL_MODE
 - server/feed-cache.js expired cache has no age limit: after a long outage CTA countdowns all drop ("No departures right now") and a calendar cache over 7 days old can show empty days; both look like real quiet, not a failure.
 - NIGHT_SHIFT.md:68 says the fallback chain ends in "fixture/empty"; Todoist and Calendar now end in an "unavailable" placeholder (specs 99, 100).
 - server/feed-cache.js:7-9 header says "the service then picks its fixture"; Todoist now returns a "Tasks unavailable" placeholder instead (spec 100).
+- server/weather-service.js:266 the formatter reports `source: 'error'` for an unavailable feed, so the native weather widget (dashboard-engine.js:830) would print "Source: error" and generate.js logs "error source"; consider hiding it or passing the real source (spec 101 kept the shape).

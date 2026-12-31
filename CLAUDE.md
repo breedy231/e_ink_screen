@@ -81,8 +81,9 @@ patterns reappear. See `SECURITY_ROTATION.md`.
    (`FeedCache` + `loadFeed`: file under `cache/`, atomic write, folder created
    on the first write never in the constructor, one shared fetch for calls that
    arrive together, and the chain fresh cache → API → expired cache → none, after
-   which the service picks its fixture/mock). Pass `checkCached` to refuse a
-   cache file that is JSON but unusable.
+   which the service says "unavailable": never invent data — Todoist,
+   Calendar and Weather return an unavailable placeholder, not a fixture or
+   mock). Pass `checkCached` to refuse a cache file that is JSON but unusable.
 2. **Component**: class in `server/dashboard-engine.js` extending
    `ComponentBase`, with `static dataNeeds = ['<need>']` and a `render(ctx,
    bounds)`. Add one entry to `COMPONENT_REGISTRY` and (for a new data type)

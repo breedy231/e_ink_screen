@@ -138,7 +138,7 @@ class WeatherService {
     }
 
     /**
-     * Generate mock weather data for testing
+     * Generate sample weather data (mockData: true only; never a fallback)
      */
     getMockWeatherData() {
         const mockData = {
@@ -239,11 +239,15 @@ class WeatherService {
             return value;
         }
 
-        // Last resort: return mock data
-        const mockData = await this.getMockWeatherData();
-        mockData._source = 'mock_fallback';
-        mockData._error = error || 'Weather API returned no data';
-        return mockData;
+        // Last resort: say so. A made-up forecast would be drawn as real.
+        // formatWeatherForDashboard turns a null `current` into N/A values.
+        return {
+            current: null,
+            daily: null,
+            _source: 'unavailable',
+            _error: error || 'Weather API returned no data',
+            _timestamp: Date.now()
+        };
     }
 
     /**

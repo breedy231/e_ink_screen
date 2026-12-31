@@ -223,6 +223,28 @@ async function recordTexts(type, config, bounds) {
     texts = await recordTexts('night', { calendarData: working }, portrait);
     assertEquals(texts.includes('Nothing on the calendar'), true, 'NightComponent: a working empty calendar says Nothing on the calendar');
 
+    console.log('\nTest 9b: an unavailable weather feed gives no weather on the night screen');
+    {
+        const fs = require('fs');
+        const cacheDir = fs.mkdtempSync(require('path').join(require('os').tmpdir(), 'night-weather-'));
+        const wsDown = new WeatherService({ timezone: TZ, cacheDir });
+        wsDown.httpGetJson = () => Promise.reject(new Error('network down'));
+        const warn = console.warn;
+        console.warn = () => {};
+        try {
+            // Real chain: no cache + failed fetch -> unavailable -> formatted -> night model
+            const raw = await wsDown.getWeatherData();
+            assertEquals(raw._source, 'unavailable', 'the service says unavailable');
+            const unavailableWeather = wsDown.formatWeatherForDashboard(raw, TEN_PM);
+            assertEquals(unavailableWeather.current.temperature, 'N/A', 'formatted: temperature is N/A');
+            assertEquals(buildNightModel({ now: TEN_PM, timeZone: TZ, weather: unavailableWeather }).weather, null,
+                'model built from it has weather: null');
+        } finally {
+            console.warn = warn;
+            fs.rmSync(cacheDir, { recursive: true, force: true });
+        }
+    }
+
     console.log(`\n${testsPassed} passed, ${testsFailed} failed`);
     process.exit(testsFailed > 0 ? 1 : 0);
 })().catch((error) => {
