@@ -6,7 +6,7 @@ const path = require('path');
 /**
  * The cache + fallback chain shared by the Todoist, FitLocal and RSS
  * services: fresh cache -> live fetch -> any cache -> nothing (the service
- * then picks its fixture).
+ * then says "unavailable", or for FitLocal still picks its fixture).
  *
  * The cache file holds the raw body of the last good fetch. It is written
  * through a temp file and a rename, so a power cut leaves the old file or the

@@ -1153,7 +1153,7 @@ class CalendarComponent extends ComponentBase {
         const originalSize = this.config.fontSize;
         const lineHeight = originalSize * 1.4;
 
-        if (!this.config.calendarData) {
+        if (!this.config.calendarData || this.config.calendarData.source === 'unavailable') {
             ctx.fillText('Calendar unavailable', contentBounds.x, contentBounds.y);
             return;
         }
@@ -1350,7 +1350,14 @@ class SwissPosterComponent extends ComponentBase {
         const calY = rule3 + 12;
         let ty = calY;
         let ty2 = calY;
-        if (this.config.calendarData) {
+        if (this.config.calendarData && this.config.calendarData.source === 'unavailable') {
+            // Failed fetch, no cache: say so in place of the two columns (and
+            // their divider); an empty list would read as a free day.
+            ctx.font = 'bold 16px sans-serif';
+            ctx.textAlign = 'left';
+            ctx.fillText('Calendar unavailable', x, calY);
+            ty = ty2 = calY + 26;
+        } else if (this.config.calendarData) {
             const cal = this.config.calendarData;
             const halfW = w / 2;
 
@@ -1534,7 +1541,7 @@ class NightComponent extends ComponentBase {
         ctx.textBaseline = 'top';
         if (model.events.length === 0) {
             ctx.font = '24px sans-serif';
-            ctx.fillText('Nothing on the calendar', pad, y);
+            ctx.fillText(model.calendarUnavailable ? 'Calendar unavailable' : 'Nothing on the calendar', pad, y);
         }
         for (const event of model.events) {
             ctx.font = 'bold 26px sans-serif';

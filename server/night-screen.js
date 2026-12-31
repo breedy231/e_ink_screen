@@ -108,6 +108,7 @@ function buildNightModel({ now = new Date(), timeZone, wakeHour = 7, safeLevel =
             return { time, name: stripTrailingTime((e.name || '').trim(), time) };
         }),
         moreEvents: allEvents.length - events.length,
+        calendarUnavailable: !!calendar && calendar.source === 'unavailable',
         weather: day && {
             high: day.highTemp,
             low: day.lowTemp,

@@ -24,6 +24,14 @@ function assert(condition, message) {
     }
 }
 
+// The reply when there is no digest to show: one theme that says so, never sample stories.
+function isUnavailable(r) {
+    return r.source === 'unavailable' && r.generated === null && r.lead === null
+        && r.themes.length === 1 && r.themes[0].title === 'Digest unavailable'
+        && r.themes[0].summary === '' && Array.isArray(r.themes[0].items) && r.themes[0].items.length === 0
+        && r.alsoCount === '?' && r.watchCount === '?' && typeof r._timestamp === 'number';
+}
+
 async function runTests() {
     console.log('\n🧪 Running RssService Tests\n');
 
@@ -64,6 +72,11 @@ async function runTests() {
     const empty = service.parseDigest({});
     assert(empty.themes.length === 0 && empty.lead === null, 'empty digest parses to empty shape');
 
+    console.log('\nNo digest address:');
+    const noAddress = new RssService({ cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'rss-test-')) });
+    noAddress.digestUrl = '';
+    assert(isUnavailable(await noAddress.getRssData()), 'no digest URL, no cache -> unavailable placeholder');
+
     console.log('\nUnreachable digest server:');
     const noUrl = new RssService({
         digestUrl: 'http://127.0.0.1:1/last_digest.json',
@@ -71,7 +84,7 @@ async function runTests() {
         cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'rss-test-'))
     });
     const fallback = await noUrl.getRssData();
-    assert(fallback.source === 'fixture', 'unreachable URL with no cache falls through to fixture');
+    assert(isUnavailable(fallback), 'unreachable URL with no cache -> unavailable placeholder, not the fixture');
 
     console.log('\nparseDigest tolerates odd shapes:');
     const strThemes = service.parseDigest({ themes: 'x', videos: 'abc' });
@@ -122,7 +135,7 @@ async function runTests() {
         let t = makeSvc();
         t.svc.fetchDigest = async () => BAD;
         let r = await t.svc.getRssData();
-        assert(r.source === 'fixture', 'bad API payload, no cache -> fixture');
+        assert(isUnavailable(r), 'bad API payload, no cache -> unavailable');
         assert(!fs.existsSync(t.file), 'bad payload not written to cache');
 
         // 2. Bad API payload, good older cache
@@ -139,7 +152,7 @@ async function runTests() {
         fs.writeFileSync(t.file, JSON.stringify(BAD));
         t.svc.fetchDigest = async () => { throw new Error('down'); };
         r = await t.svc.getRssData();
-        assert(r.source === 'fixture', 'fresh bad cache + API down -> fixture, no throw');
+        assert(isUnavailable(r), 'fresh bad cache + API down -> unavailable, no throw');
 
         // 4. Expired bad cache, API rejects
         t = makeSvc();
@@ -147,7 +160,7 @@ async function runTests() {
         fs.utimesSync(t.file, old, old);
         t.svc.fetchDigest = async () => { throw new Error('down'); };
         r = await t.svc.getRssData();
-        assert(r.source === 'fixture', 'expired bad cache + API down -> fixture, no throw');
+        assert(isUnavailable(r), 'expired bad cache + API down -> unavailable, no throw');
 
         // 5. Fresh bad cache, API good: bad cache skipped, cache repaired
         t = makeSvc();
@@ -162,7 +175,7 @@ async function runTests() {
         fs.writeFileSync(t.file, '{"themes": [');
         t.svc.fetchDigest = async () => { throw new Error('down'); };
         r = await t.svc.getRssData();
-        assert(r.source === 'fixture', 'truncated cache file + API down -> fixture, no throw');
+        assert(isUnavailable(r), 'truncated cache file + API down -> unavailable, no throw');
 
         // 7. Valid flows unchanged
         t = makeSvc();
@@ -202,6 +215,7 @@ async function runTests() {
         let h = makeHttpSvc();
         let r = await h.svc.getRssData();
         assert(r.source === 'api' && r.themes.length === 0, '{ themes: [] } -> source api, zero themes');
+        assert(r.alsoCount === 0 && r.watchCount === 0, '{ themes: [] } keeps numeric counts');
         assert(fs.existsSync(h.file), '{ themes: [] } is cached');
 
         // Each wrong shape rejects from fetchDigest itself.
@@ -232,12 +246,12 @@ async function runTests() {
                 `body ${body} leaves the good cache file unchanged`);
         }
 
-        // Bad body, no cache: fixture, nothing written.
+        // Bad body, no cache: unavailable placeholder, nothing written.
         for (const body of badBodies) {
             responseBody = body;
             h = makeHttpSvc();
             r = await h.svc.getRssData();
-            assert(r.source === 'fixture', `body ${body}, no cache -> fixture`);
+            assert(isUnavailable(r), `body ${body}, no cache -> unavailable`);
             assert(!fs.existsSync(h.file), `body ${body}, no cache -> nothing written`);
         }
 
@@ -302,7 +316,7 @@ async function runTests() {
 
         b = makeBadSvc(300);
         r = await within(b.svc.getRssData(), 2000);
-        assert(r !== TOO_LONG && r.source === 'fixture', 'cut reply, no cache -> fixture');
+        assert(r !== TOO_LONG && isUnavailable(r), 'cut reply, no cache -> unavailable');
         assert(!fs.existsSync(b.file), 'cut reply, no cache -> nothing written');
 
         mode = 'trickle';
@@ -369,7 +383,7 @@ async function runTests() {
             const old = new Date(Date.now() - 24 * 3600 * 1000);
             fs.utimesSync(path.join(dir2, 'rss_cache.json'), old, old);
             svc2.fetchDigest = async () => { throw new Error('down'); };
-            assert((await svc2.getRssData()).source === 'fixture', 'an old {} cache with the feed down -> fixture');
+            assert(isUnavailable(await svc2.getRssData()), 'an old {} cache with the feed down -> unavailable');
         } finally {
             console.warn = quiet;
         }

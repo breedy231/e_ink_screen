@@ -3,6 +3,9 @@
     <div style="display:flex; gap:28px;">
       <div style="flex:1;">
         <div style="font-weight:bold; font-size:16px; border-bottom:2px solid #000; margin-bottom:6px; padding-bottom:2px;">{{ data.rail.stationName }} &middot; walk {{ data.rail.walkMinutes }} min</div>
+        {% if data.rail.source == 'unavailable' %}
+        <div style="font-size:14px; font-weight:bold;">Trains unavailable</div>
+        {% else %}
         {% for line in data.rail.lines %}
         <div style="margin-bottom:8px;">
           <div style="font-size:14px; font-weight:bold;">{{ line.label }}</div>
@@ -21,9 +24,13 @@
           {% endif %}
         </div>
         {% endfor %}
+        {% endif %}
       </div>
       <div style="flex:1;">
         <div style="font-weight:bold; font-size:16px; border-bottom:2px solid #000; margin-bottom:6px; padding-bottom:2px;">Bus</div>
+        {% if data.bus.source == 'unavailable' %}
+        <div style="font-size:14px; font-weight:bold;">Buses unavailable</div>
+        {% else %}
         {% for stop in data.bus.stops %}
         <div style="margin-bottom:8px;">
           <div style="font-size:14px; font-weight:bold;">{{ stop.label }} &middot; {{ stop.walkMinutes }}m walk</div>
@@ -38,11 +45,14 @@
           {% endif %}
         </div>
         {% endfor %}
+        {% endif %}
       </div>
     </div>
 
     {% unless data.hasAnyArrivals %}
+    {% if data.rail.source != 'unavailable' and data.bus.source != 'unavailable' %}
     <div style="font-size:18px; margin-top:14px;">No departures right now &mdash; check back later.</div>
+    {% endif %}
     {% endunless %}
   </div>
   <div class="title_bar">

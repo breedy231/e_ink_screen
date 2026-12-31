@@ -530,14 +530,23 @@ class LocalDashboardServer {
     }
 
     /**
-     * Record one fresh render on /health's `render` block. A request with a
-     * non-empty ?layout= reports nothing, good or bad: the Kindle's 15-minute
-     * fetch never sends one (the once-a-night ?layout=night has its own
-     * fallback on the Kindle), so a layout opened by hand must not look like a
-     * broken wall, and a good one must not hide a broken wall.
+     * Record one fresh render on /health's `render` block, which feeds the
+     * "Dashboard cannot draw" alert ("the Kindle is not getting a new screen").
+     * That record is the desk Kindle's. Only a request that resolves to the
+     * default device counts: no ?device=, `v0` or `V0` (kindle/fetch-dashboard.sh
+     * sends none). A kitchen, unknown or invalid device reports nothing, good or
+     * bad, so a failing kitchen render cannot raise the desk alert and a good
+     * one cannot clear a real outage. If the kitchen screen goes live it gets
+     * its own record then.
+     *
+     * A request with a non-empty ?layout= reports nothing either: the Kindle's
+     * 15-minute fetch never sends one (the once-a-night ?layout=night has its
+     * own fallback on the Kindle), so a layout opened by hand must not look
+     * like a broken wall, and a good one must not hide a broken wall.
      */
     reportRender(parsedUrl, result) {
         if (parsedUrl.searchParams.get('layout')) return;
+        if (this.deviceAlerts.resolveId(parsedUrl.searchParams.get('device')) !== DEFAULT_DEVICE_ID) return;
         this.renderHealth.report('render', result);
     }
 
@@ -754,16 +763,15 @@ class LocalDashboardServer {
     }
 
     async getCalendarForApi() {
-        // Unconfigured -> mock rather than empty, matching the other tile
-        // services where "no credentials yet" still renders a real-looking
-        // screen (the source field says which it is).
         const calendar = this.services.calendar;
-        const data = await calendar.getCalendarData();
-        const formatted = calendar.formatForDashboard(
-            data.source === 'unconfigured'
-                ? { _source: 'mock', ...calendar.getMockCalendarData() }
-                : data
-        );
+        const formatted = calendar.formatForDashboard(await calendar.getCalendarData());
+        if (formatted.source === 'unavailable' || formatted.source === 'unconfigured') {
+            // The BYOS recipes print "Nothing scheduled." for empty lists, which
+            // reads as a free day. One entry they print as it is says what is
+            // true. Added here only: the service and native layouts never see it.
+            const notice = () => [{ time: '', name: 'Calendar unavailable', allDay: false }];
+            return { ...formatted, today: notice(), tomorrow: notice(), upcoming: [], _timestamp: Date.now() };
+        }
         return { ...formatted, _timestamp: Date.now() };
     }
 

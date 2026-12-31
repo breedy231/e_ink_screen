@@ -2,7 +2,7 @@
 
 /**
  * Tests for WeatherService: the fallback chain (fresh cache, API, expired
- * cache, mock) and the forecast formatting.
+ * cache, unavailable) and the forecast formatting.
  *
  * Never touches the network: fetchWeatherData() (Tests 1-12) or httpGetJson()
  * (Tests 13-14, so the body check runs) is replaced on each instance.
@@ -137,14 +137,22 @@ async function runTests() {
         assertEquals(data.marker, 'old', 'the old data is returned');
     });
 
-    console.log('\nTest 5: no cache and a failing API give mock data as mock_fallback');
+    console.log('\nTest 5: no cache and a failing API say unavailable, never a made-up forecast');
     await quietly(async () => {
         const { svc } = makeService('none', boom);
         const data = await svc.getWeatherData();
-        assertEquals(data._source, 'mock_fallback', 'source is mock_fallback');
+        assertEquals(data._source, 'unavailable', 'source is unavailable');
         assert(typeof data._error === 'string' && data._error.includes('network down'), '_error carries the reason');
-        assert(data.current && data.daily, 'it still has weather in it');
-        assert(!fs.existsSync(svc.getCacheFilePath()), 'and the mock is not written to the cache');
+        assertEquals(data.current, null, 'current is null');
+        assertEquals(data.daily, null, 'daily is null');
+        assert(typeof data._timestamp === 'number', 'it is stamped');
+        assert(!fs.existsSync(svc.getCacheFilePath()), 'and nothing is written to the cache');
+        const out = svc.formatWeatherForDashboard(data);
+        assertEquals(out.current.temperature, 'N/A', 'formatted: temperature is N/A');
+        assertEquals(out.current.icon, 'unknown', 'formatted: icon is unknown');
+        assertEquals(out.forecast.length, 0, 'formatted: no forecast');
+        assertEquals(out.days, undefined, 'formatted: no days');
+        assertEquals((await svc.getFormattedWeather()).current.temperature, 'N/A', 'getFormattedWeather says N/A too');
     });
 
     console.log('\nTest 6: a corrupt cache file does not throw');
@@ -153,7 +161,7 @@ async function runTests() {
             const { svc } = makeService(`corrupt-${label}`, boom);
             writeCache(svc, 'not json', ageMs);
             const data = await svc.getWeatherData();
-            assertEquals(data._source, 'mock_fallback', `${label} corrupt cache + API down: mock data`);
+            assertEquals(data._source, 'unavailable', `${label} corrupt cache + API down: unavailable`);
         }
         const { svc } = makeService('corrupt-api-ok', async () => apiData('fresh'));
         writeCache(svc, 'not json');
@@ -464,10 +472,10 @@ async function runTests() {
             const { svc, calls } = makeHttpService('bad-none', async () => ({ error: true, reason: 'bad parameter' }));
             const data = await svc.getWeatherData();
             assertEquals(calls.n, 1, 'httpGetJson was called');
-            assertEquals(data._source, 'mock_fallback', 'error body, no cache: source is mock_fallback');
+            assertEquals(data._source, 'unavailable', 'error body, no cache: source is unavailable');
             assert(typeof data._error === 'string' && data._error.includes('no current block'), '_error names the reason');
             assert(!fs.existsSync(svc.getCacheFilePath()), 'nothing is written to the cache');
-            assert(svc.formatWeatherForDashboard(data).current.temperature !== 'N/A', 'and the screen has a temperature');
+            assertEquals(svc.formatWeatherForDashboard(data).current.temperature, 'N/A', 'and the screen says N/A, not a made-up temperature');
         }
         {
             const { svc, calls } = makeHttpService('no-temp-expired', async () => ({ current: {} }), { cacheTimeout: 60000 });
@@ -484,7 +492,7 @@ async function runTests() {
             const { svc, calls } = makeHttpService('no-temp-none', async () => ({ current: {} }));
             const data = await svc.getWeatherData();
             assertEquals(calls.n, 1, 'httpGetJson was called');
-            assertEquals(data._source, 'mock_fallback', 'current: {} body, no cache: mock_fallback');
+            assertEquals(data._source, 'unavailable', 'current: {} body, no cache: unavailable');
             assert(typeof data._error === 'string' && data._error.includes('no current temperature'), '_error names the reason');
             assert(!fs.existsSync(svc.getCacheFilePath()), 'nothing is written to the cache');
         }
@@ -492,7 +500,7 @@ async function runTests() {
             const { svc } = makeHttpService('old-no-temp-cache', async () => { throw new Error('network down'); }, { cacheTimeout: 60000 });
             writeCache(svc, { current: { weather_code: 1 }, marker: 'bad-old' });
             const data = await svc.getWeatherData();
-            assertEquals(data._source, 'mock_fallback', 'a cache file with no temperature is not used (and the fetch failed)');
+            assertEquals(data._source, 'unavailable', 'a cache file with no temperature is not used (and the fetch failed): unavailable');
         }
         {
             const { svc, calls } = makeHttpService('good', async () => ({ current: { temperature_2m: 61.2, weather_code: 1 } }));
@@ -514,7 +522,7 @@ async function runTests() {
             assertEquals(fs.readFileSync(file, 'utf8'), before, 'and the cache file is unchanged');
             const none = makeHttpService('rejects-none', boom).svc;
             const fallback = await none.getWeatherData();
-            assertEquals(fallback._source, 'mock_fallback', 'a rejection with no cache: mock_fallback');
+            assertEquals(fallback._source, 'unavailable', 'a rejection with no cache: unavailable');
             assert(!fs.existsSync(none.getCacheFilePath()), 'nothing is written to the cache');
         }
     });
@@ -527,7 +535,7 @@ async function runTests() {
             const { svc: bare } = makeService('torn-bare', boom);
             const a = await svc.getWeatherData();
             const b = await bare.getWeatherData();
-            assertEquals(a._source, 'mock_fallback', 'torn cache file + failed fetch: mock_fallback');
+            assertEquals(a._source, 'unavailable', 'torn cache file + failed fetch: unavailable');
             assertEquals(b._source, a._source, 'same as no cache at all');
             assertEquals(a._error, 'network down', 'with the _error of the failed fetch');
             assert(fs.existsSync(file), 'the torn file is left alone');
@@ -550,7 +558,7 @@ async function runTests() {
             const { svc } = makeService('empty-fail', boom);
             writeCache(svc, {});
             const data = await svc.getWeatherData();
-            assertEquals(data._source, 'mock_fallback', 'fresh {} cache + failed fetch: mock_fallback');
+            assertEquals(data._source, 'unavailable', 'fresh {} cache + failed fetch: unavailable');
         }
         {
             const { svc, calls } = makeService('two', async () => {

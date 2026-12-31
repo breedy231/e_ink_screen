@@ -12,9 +12,11 @@ const { localDateIso } = require('./local-date');
  * Todoist Service Module — today + overdue tasks for the dashboard.
  *
  * Same cache + fallback chain as transit-service.js (live -> cache ->
- * expired cache -> fixture). An unset TODOIST_API_TOKEN skips the live
- * attempt entirely, so "unconfigured" and "down" both land on the
- * fixture — matching how CTA behaved before its keys arrived.
+ * expired cache), but the last step is a "Tasks unavailable" placeholder,
+ * never sample tasks. An unset TODOIST_API_TOKEN skips the live attempt
+ * entirely, so "unconfigured" and "down" both land there (source
+ * 'unavailable') unless a cache can be used. The fixture is served only
+ * with `useFixtures` (mock previews).
  */
 
 const TODOIST_API_BASE = 'https://api.todoist.com/api/v1';
@@ -61,6 +63,22 @@ function plainText(text) {
         .replace(MD_STRIKE, '$1')
         .replace(MD_CODE, '$1');
     return out.trim() === '' ? text : out;
+}
+
+/**
+ * The reply when there is no token, or the fetch failed and no cache can be
+ * used: one task that says so, never sample tasks. Shaped so the BYOS Todoist
+ * recipes, unmodified, print "Tasks unavailable" instead of "All clear.":
+ * every size prints `content` (kept to 20 characters, the quadrant cut);
+ * `overdue` and `total` stay numbers because the recipes compare them;
+ * `today` is only printed, so "?" is safe.
+ */
+function unavailableData() {
+    return {
+        context: 'unavailable',
+        tasks: [{ content: 'Tasks unavailable', project: null, priority: 4, time: null, isOverdue: false }],
+        counts: { overdue: 0, today: '?', total: 0 }
+    };
 }
 
 class TodoistService {
@@ -289,18 +307,20 @@ class TodoistService {
     }
 
     async getTodoistData() {
-        if (!this.useFixtures) {
-            const { value, source } = await loadFeed({
-                cache: this.feedCache(),
-                fetch: () => this.fetchTasksAndProjects(),
-                parse: (raw) => this.parseTasks(raw),
-                report: reporterFor(this.health, 'todoist')
-            });
-            if (value) return { ...value, source, _timestamp: Date.now() };
+        if (this.useFixtures) {
+            const fixture = this.loadFixture();
+            return { ...this.parseTasks(fixture, fixture._todayIso), source: 'fixture', _timestamp: Date.now() };
         }
 
-        const fixture = this.loadFixture();
-        return { ...this.parseTasks(fixture, fixture._todayIso), source: 'fixture', _timestamp: Date.now() };
+        const { value, source } = await loadFeed({
+            cache: this.feedCache(),
+            fetch: () => this.fetchTasksAndProjects(),
+            parse: (raw) => this.parseTasks(raw),
+            report: reporterFor(this.health, 'todoist')
+        });
+        if (value) return { ...value, source, _timestamp: Date.now() };
+
+        return { ...unavailableData(), source: 'unavailable', _timestamp: Date.now() };
     }
 }
 

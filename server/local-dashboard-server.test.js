@@ -355,14 +355,14 @@ async function main() {
             // Whole chains, offline: unreachable sources fall to fixtures/empty/null.
             s.calendar.calendarUrl = 'http://127.0.0.1:1/x.ics';
             s.calendar.fetchCalendarData = async () => { throw new Error('offline'); };
-            assertEquals((await s.calendar.getCalendarData())._source, 'mock', 'calendar: fetch failure falls to mock');
+            assertEquals((await s.calendar.getCalendarData())._source, 'unavailable', 'calendar: fetch failure with no cache is unavailable, not mock');
             s.todoist.useFixtures = true;
             assertEquals((await s.todoist.getTodoistData()).source, 'fixture', 'todoist: fixture');
             s.fitness.useFixtures = true;
             assertEquals((await s.fitness.getFitnessData()).source, 'fixture', 'fitness: fixture');
             s.rss.digestUrl = 'http://127.0.0.1:1/last_digest.json';
             s.rss.requestTimeout = 500;
-            assertEquals((await s.rss.getRssData()).source, 'fixture', 'rss: dead digest URL falls to fixture');
+            assertEquals((await s.rss.getRssData()).source, 'unavailable', 'rss: dead digest URL with no cache is unavailable, not the fixture');
             s.horoscope.useFixtures = true;
             check(await s.horoscope.getHoroscopeData(new Date()), 'horoscope: fixture');
             s.trmnl.baseUrl = 'http://127.0.0.1:1';
@@ -375,6 +375,56 @@ async function main() {
         }
         check(!fs.existsSync(path.join(root, 'trmnl', 'screen.png')), 'a failed fetch left no screen behind');
         check(!fs.existsSync(path.join(root, 'calendar_cache.json')), 'a failed calendar fetch cached nothing');
+    }
+
+    console.log('\nTest 3i: /api/calendar never shows sample events or a failure as a free day');
+    {
+        const quiet = console.warn;
+        console.warn = () => {};
+        try {
+            const MARKER = { time: '', name: 'Calendar unavailable', allDay: false };
+            const json = (res) => JSON.parse(text(res));
+            const serverFor = (name, setup) => {
+                const s = makeServer({ cacheRoot: path.join(CACHE_ROOT, name) });
+                s.services.calendar.calendarUrl = 'https://calendar.invalid/x.ics';
+                setup(s.services.calendar);
+                return s;
+            };
+            const expectMarker = (body, label) => {
+                assertEquals(JSON.stringify(body.today), JSON.stringify([MARKER]), `${label}: today is the one unavailable entry`);
+                assertEquals(JSON.stringify(body.tomorrow), JSON.stringify([MARKER]), `${label}: tomorrow is the one unavailable entry`);
+                assertEquals(JSON.stringify(body.upcoming), '[]', `${label}: upcoming is empty`);
+            };
+
+            // No CALENDAR_URL
+            const unconfigured = serverFor('api-cal-unconfigured', (c) => { c.calendarUrl = ''; });
+            let body = json(await get(unconfigured, '/api/calendar'));
+            assertEquals(body.source, 'unconfigured', 'no CALENDAR_URL: source unconfigured');
+            expectMarker(body, 'no CALENDAR_URL');
+            check(!JSON.stringify(body).includes('Piano') && !JSON.stringify(body).includes('Dentist'), 'no CALENDAR_URL: no sample events');
+
+            // Failing fetch, no cache
+            const failing = serverFor('api-cal-failing', (c) => {
+                c.fetchCalendarData = async () => { throw new Error('offline'); };
+            });
+            body = json(await get(failing, '/api/calendar'));
+            assertEquals(body.source, 'unavailable', 'failed fetch, no cache: source unavailable');
+            expectMarker(body, 'failed fetch, no cache');
+
+            // The service itself never carries the entry (native layouts and the night screen read it)
+            const raw = await failing.services.calendar.getFormattedCalendar();
+            assertEquals(raw.today.length + raw.tomorrow.length + raw.upcoming.length, 0, 'the service result has no marker entry');
+
+            // Working, empty calendar: empty lists, no marker
+            const working = serverFor('api-cal-working', (c) => {
+                c.fetchCalendarData = async () => ({ events: [], _source: 'api', _timestamp: Date.now() });
+            });
+            body = json(await get(working, '/api/calendar'));
+            assertEquals(body.source, 'api', 'working empty calendar: source api');
+            assertEquals(JSON.stringify([body.today, body.tomorrow, body.upcoming]), '[[],[],[]]', 'working empty calendar: empty lists, no marker');
+        } finally {
+            console.warn = quiet;
+        }
     }
 
     // ---- cache key --------------------------------------------------------
@@ -941,25 +991,28 @@ async function main() {
         assertEquals(o.lastOkAt, new Date(BASE).toISOString(), 'lastOkAt is the fake now');
     }
 
-    console.log('\nTest 11d: a cached answer reports nothing; a failed ?device= render counts (spec 80)');
+    console.log('\nTest 11d: a cached answer reports nothing; only the desk Kindle\'s renders count (spec 80, 98)');
     {
         now = BASE;
         config.TRMNL_MODE = 'off';
         const s = makeServer({ monitoredDevices: ['v0', 'kitchen'] });
         let broken = false;
         s.generateDashboardBuffer = async (layout, stats) => {
-            if (broken) throw new Error('kitchen render failed');
+            if (broken) throw new Error('render failed');
             return Buffer.from('png');
         };
         const renderOf = async () => JSON.parse(text(await get(s, '/health'))).render;
 
         await get(s, '/dashboard');
         broken = true;
-        assertEquals((await get(s, '/dashboard?device=kitchen')).statusCode, 500, 'kitchen render fails: 500');
+        assertEquals((await get(s, '/dashboard?device=kitchen')).statusCode, 500, 'kitchen render fails: 500 as before');
         let r = await renderOf();
-        assertEquals(r.state, 'failing', 'failed ?device=kitchen: failing');
-        assertEquals(r.failures, 1, 'failed ?device=kitchen: failures 1');
+        assertEquals(r.state, 'ok', 'failed ?device=kitchen: render unchanged (ok)');
+        assertEquals(r.failures, 0, 'failed ?device=kitchen: failures 0');
+
+        // A good bare render is cached; a cached answer reports nothing.
         broken = false;
+        s.renderHealth.report('render', { outcome: 'failed', error: 'earlier failure' });
         assertEquals((await get(s, '/dashboard')).statusCode, 200, 'cached bare answer: 200');
         r = await renderOf();
         assertEquals(r.state, 'failing', 'cached bare answer: still failing (it reported nothing)');
@@ -985,6 +1038,64 @@ async function main() {
         const wr = JSON.parse(text(await get(w, '/health'))).render;
         assertEquals(wr.state, 'ok', 'write error after a good render: still ok');
         assertEquals(wr.failures, 0, 'write error after a good render: failures 0');
+    }
+
+    console.log('\nTest 11f: only the desk Kindle\'s renders reach the render record (spec 98)');
+    {
+        config.TRMNL_MODE = 'off';
+        const failOne = async (s, url, minute) => {
+            now = BASE + minute * MIN; // its own quarter hour, so nothing is cached
+            return (await get(s, url)).statusCode;
+        };
+        const build = (monitored) => {
+            const s = makeServer({ monitoredDevices: monitored });
+            s.broken = true;
+            s.generateDashboardBuffer = async () => {
+                if (s.broken) throw new Error('render failed');
+                return Buffer.from('png');
+            };
+            return s;
+        };
+        const renderOf = async (s) => JSON.parse(text(await get(s, '/health'))).render;
+
+        // Failures with no device, ?device=v0 and ?device=V0 count.
+        for (const [name, url] of [['no device', '/dashboard'], ['device=v0', '/dashboard?device=v0'], ['device=V0', '/dashboard?device=V0'], ['device= (empty)', '/dashboard?device=']]) {
+            const s = build(['v0', 'kitchen']);
+            assertEquals(await failOne(s, url, 15), 500, `${name}: 500`);
+            assertEquals((await renderOf(s)).failures, 1, `${name}: counts`);
+        }
+
+        // Kitchen, a stranger and an invalid id do not.
+        for (const [name, url] of [['kitchen', '/dashboard?device=kitchen'], ['stranger', '/dashboard?device=stranger'], ['invalid id', '/dashboard?device=../x%00']]) {
+            const s = build(['v0', 'kitchen']);
+            assertEquals(await failOne(s, url, 15), 500, `${name}: 500 as before`);
+            const r = await renderOf(s);
+            assertEquals(r.state, 'unknown', `${name}: render untouched`);
+            assertEquals(r.failures, 0, `${name}: failures 0`);
+        }
+
+        // A good kitchen / stranger render does not clear a desk outage; a good desk render does.
+        const s = build(['v0', 'kitchen']);
+        for (const m of [15, 30, 45]) await failOne(s, '/dashboard', m);
+        assertEquals((await renderOf(s)).failures, 3, 'desk failures counted');
+        s.broken = false;
+        assertEquals(await failOne(s, '/dashboard?device=kitchen', 60), 200, 'good kitchen render: 200');
+        assertEquals(await failOne(s, '/dashboard?device=stranger', 61), 200, 'good stranger render: 200');
+        let r = await renderOf(s);
+        assertEquals(r.state, 'failing', 'good kitchen/stranger renders leave the outage');
+        assertEquals(r.failures, 3, 'failures still 3');
+        assertEquals(await failOne(s, '/dashboard?device=V0', 75), 200, 'good desk render: 200');
+        r = await renderOf(s);
+        assertEquals(r.state, 'ok', 'a good desk render clears it');
+
+        // A resolveLayout failure for the kitchen is not counted either.
+        const t = makeServer({ monitoredDevices: ['v0', 'kitchen'] });
+        t.resolveLayout = async () => { throw new Error('BYOS check blew up'); };
+        assertEquals((await get(t, '/dashboard?device=kitchen')).statusCode, 500, 'kitchen resolveLayout throws: 500');
+        assertEquals((await renderOf(t)).state, 'unknown', 'kitchen resolveLayout throws: untouched');
+        assertEquals((await get(t, '/dashboard')).statusCode, 500, 'desk resolveLayout throws: 500');
+        assertEquals((await renderOf(t)).state, 'failing', 'desk resolveLayout throws: failing');
+        now = BASE;
     }
 
     console.log('\nTest 11e: an address in the render error is not shown on /health (spec 80)');

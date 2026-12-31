@@ -251,7 +251,8 @@ Kindle fetch tries 3 times within seconds), one Discord message,
 "Dashboard cannot draw", says so and shows the last error. A good render
 re-arms it; there is no "works again" message. A fetch answered from the
 60-second image cache, or one with a `?layout=` typed in, does not count either
-way. A failed `?device=kitchen` render counts too. Without `DISCORD_WEBHOOK_URL`
+way. Only the desk Kindle's renders count (no `?device=`, or `v0` in any case): a
+`?device=kitchen` render, good or bad, does not. Without `DISCORD_WEBHOOK_URL`
 nothing is sent. `/health` `render` shows the same facts. The time and the number
 of tries are fixed in code, not settings.
 

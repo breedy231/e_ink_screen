@@ -337,9 +337,6 @@ class CalendarService {
     }
 
     /**
-     * Get calendar data with caching
-     */
-    /**
      * Empty calendar shown when no CALENDAR_URL is configured —
      * better a blank section than fake mock events on a real display.
      */
@@ -353,6 +350,19 @@ class CalendarService {
         };
     }
 
+    /**
+     * The same empty lists when the fetch failed and nothing is cached: never
+     * sample events, and `source` says the calendar is down rather than free.
+     * (formatForDashboard returns anything with a `today` list as it is, so
+     * `source` reaches /api/calendar and the layouts unchanged.)
+     */
+    getUnavailableCalendarData() {
+        return { ...this.getEmptyCalendarData(), source: 'unavailable', _source: 'unavailable' };
+    }
+
+    /**
+     * Get calendar data with caching
+     */
     async getCalendarData() {
         if (this.mockData) {
             return { _source: 'mock', ...this.getMockCalendarData() };
@@ -389,8 +399,8 @@ class CalendarService {
             return value;
         }
 
-        // Fall back to mock
-        return { _source: 'mock', ...this.getMockCalendarData() };
+        // No live reply, no usable cache: say so, never invent events.
+        return this.getUnavailableCalendarData();
     }
 
     /** "YYYY-MM-DD" of an instant as seen on the wall clock in this.timezone. */
