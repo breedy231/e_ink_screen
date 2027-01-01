@@ -44,15 +44,20 @@ function clockLabel(hour, minute) {
 /**
  * Calendar titles often repeat the start time ("Tuning 9:00", "Piano spa day
  * 10:00"); the screen already shows the time above the name, so drop a
- * trailing time that matches it.
+ * trailing time that matches it. Only text that reads as a time counts: it
+ * needs minutes ("9:00") or an am/pm mark ("9am"), and a mark has to agree
+ * with the event's AM/PM. A bare number ("Meet at Gate 9") is part of the title.
  */
 function stripTrailingTime(name, time) {
     const match = /^(.*\S)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i.exec(name);
-    const start = /^(\d{1,2}):(\d{2})/.exec(time || '');
+    const start = /^(\d{1,2}):(\d{2})\s*(am|pm)?/i.exec(time || '');
     if (!match || !start) return name;
-    const sameHour = Number(match[2]) === Number(start[1]);
-    const sameMinute = Number(match[3] || 0) === Number(start[2]);
-    return sameHour && sameMinute ? match[1] : name;
+    const [, head, hourText, minuteText, mark] = match;
+    if (minuteText === undefined && !mark) return name;
+    if (mark && (!start[3] || mark.toLowerCase() !== start[3].toLowerCase())) return name;
+    const sameHour = Number(hourText) === Number(start[1]);
+    const sameMinute = Number(minuteText || 0) === Number(start[2]);
+    return sameHour && sameMinute ? head : name;
 }
 
 function dayLabel(date, timeZone, opts) {

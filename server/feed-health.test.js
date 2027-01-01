@@ -231,6 +231,33 @@ function runTests() {
         ]) assert(t(msg) === msg, `unchanged: ${msg}`);
         assert(t('http://host/x?key=abc').includes('[url]') && !t('http://host/x?key=abc').includes('abc'), 'the address rule still works');
         assert(t('x'.repeat(500)).length === 200, 'a 500 character message is cut to 200');
+        // File paths: the folders go, the file name stays.
+        assert(
+            t("No such file or directory: '/home/pi/x/temp/a.png'") === "No such file or directory: '[path]/a.png'",
+            'a path in quotes loses its folders'
+        );
+        assert(t('cannot open /Users/brendan/Projects/e_ink/out.png now') === 'cannot open [path]/out.png now', 'a /Users path');
+        assert(t('wrote /tmp/foo/bar.json, retrying') === 'wrote [path]/bar.json, retrying', 'a /tmp path ends at a comma');
+        assert(t('at /home/pi/s/x.js:12:5') === 'at [path]/x.js:12:5', 'a path stops at the colon of a line number');
+        assert(t('(/var/log/x.log)') === '([path]/x.log)', 'a path stops at )');
+        assert(t('bad "/opt/a/b.py";/usr/lib/c.so') === 'bad "[path]/b.py";[path]/c.so', 'stops at a quote and at ;');
+        assert(t('in /private/var/x/') === 'in [path]/', 'a folder path keeps an empty last part');
+        assert(
+            t('Todoist /tasks/filter returned no results array') === 'Todoist /tasks/filter returned no results array',
+            'other slashes are unchanged'
+        );
+        assert(t('/recovery-summary and/or /api/home/x') === '/recovery-summary and/or /api/home/x', 'slashes after a letter stay');
+        assert(t('a_/home/x b-/tmp/y c./usr/z 1/opt/w') === 'a_/home/x b-/tmp/y c./usr/z 1/opt/w', 'not after a letter, digit, _, . or -');
+        assert(t('é/home/pi/x.png') === 'é/home/pi/x.png', 'not after a non-ASCII letter either');
+        assert(t('/home/pi/token=abc.json') === '[path]/token=[hidden]', 'a key-like value in a file name is still hidden');
+        r = t('GET https://host/home/pi/a.png failed');
+        assert(r === 'GET [url] failed' && !r.includes('[path]'), 'an https address is [url], not [path]');
+        let slow = Date.now();
+        r = t('/home/' + 'a/'.repeat(1000));
+        assert(r.length <= 200 && Date.now() - slow < 1000, '2000 characters of slashes and letters return quickly');
+        slow = Date.now();
+        r = t('/'.repeat(2000) + 'a'.repeat(2000));
+        assert(r.length <= 200 && Date.now() - slow < 1000, 'a run of bare slashes is fast');
         const started = Date.now();
         const long = t('a'.repeat(400000));
         assert(long.length === 200 && Date.now() - started < 1000, '400,000 letters: 200 characters within 1 s');

@@ -196,7 +196,7 @@ class LocalDashboardServer {
         const failingFor = formatDuration(decision.failingMinutes);
         const description = Number.isFinite(health.lastOkAt)
             ? `No good reply for **${failingFor}** (${tries}). The screen shows data from **${new Date(health.lastOkAt).toLocaleString('en-US', { timeZone: config.TIMEZONE })}**.`
-            : `No good reply for **${failingFor}** (${tries}). The server has had no good reply since it started, so the tile may show sample data.`;
+            : `No good reply for **${failingFor}** (${tries}). The server has had no good reply since it started.`;
 
         this.log(`${label} feed failing for ${failingFor} (${tries}) — sending Discord notification`, 'WARN');
 

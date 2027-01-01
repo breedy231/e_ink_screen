@@ -92,6 +92,14 @@ assertEquals(named('3:00 PM', 'Scott haircut 3:00 '), 'Scott haircut', 'trailing
 assertEquals(named('3:00 PM', 'Haircut 3pm'), 'Haircut', '"3pm"');
 assertEquals(named('6:30 PM', 'Route 66'), 'Route 66', 'a number that isn\'t the time stays');
 assertEquals(named('All day', 'Day 2'), 'Day 2', 'all-day events untouched');
+assertEquals(named('3:00 PM', 'Haircut 3 PM'), 'Haircut', '"3 PM" with a space');
+assertEquals(named('9:00 AM', 'Meet at Gate 9'), 'Meet at Gate 9', 'bare number is part of the title');
+assertEquals(named('9:00 AM', 'Tuning 9'), 'Tuning 9', 'bare "9" is kept');
+assertEquals(named('9:00 AM', 'Call 9pm'), 'Call 9pm', 'pm mark on an AM event is kept');
+assertEquals(named('9:00 PM', 'Call 9am'), 'Call 9am', 'am mark on a PM event is kept');
+assertEquals(named('9:00 AM', 'Call 9am'), 'Call', 'matching am mark is stripped');
+assertEquals(named('9:00 AM', 'Tuning 9:30'), 'Tuning 9:30', 'minutes must still match');
+assertEquals(named('12:00 PM', 'Lunch 12pm'), 'Lunch', 'noon is PM');
 
 console.log('\nTest 5: missing data degrades, too many events collapse');
 m = buildNightModel({ now: TEN_PM, timeZone: TZ });
