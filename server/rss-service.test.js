@@ -389,6 +389,120 @@ async function runTests() {
         }
     }
 
+    console.log('\nA digest more than 48 hours old counts as a broken feed:');
+    {
+        const { FeedHealth } = require('./feed-health');
+        const { FeedAlertState } = require('./feed-alert');
+        const NOW = Date.UTC(2026, 8, 15, 18, 0, 0); // fixed clock
+        // `generated` is zone-less local time; ages far from 48 h keep the machine's zone out of it.
+        const generatedAgo = (ms) => {
+            const d = new Date(NOW - ms);
+            const p = (n) => String(n).padStart(2, '0');
+            return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+        };
+        const HOUR = 3600 * 1000;
+        const digestBody = (generated) => {
+            const body = { lead: 'old-lead', themes: [{ title: 'T', summary: 's', items: [] }] };
+            if (generated !== undefined) body.generated = generated;
+            return body;
+        };
+        let replyBody = digestBody();
+        const ageServer = http.createServer((req, res) => {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(replyBody));
+        });
+        await new Promise((resolve) => ageServer.listen(0, '127.0.0.1', resolve));
+        const ageUrl = `http://127.0.0.1:${ageServer.address().port}/last_digest.json`;
+        const makeAge = (extra = {}) => {
+            const health = new FeedHealth({ now: () => NOW });
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rss-test-'));
+            const svc = new RssService({ digestUrl: ageUrl, cacheDir: dir, health, now: () => NOW, ...extra });
+            return { svc, health, dir, file: path.join(dir, 'rss_cache.json') };
+        };
+        try {
+            // 5 days old
+            replyBody = digestBody(generatedAgo(5 * 24 * HOUR));
+            let a = makeAge();
+            let r = await a.svc.getRssData();
+            let f = a.health.get('rss');
+            assert(f.state === 'failing', '5 days old: rss is failing');
+            assert(f.lastError === 'digest is 5 days old', `5 days old: error says "digest is 5 days old" (got ${f.lastError})`);
+            assert(r.source === 'api' && r.lead === 'old-lead' && r.themes.length === 1, '5 days old: headlines still returned, source api');
+            assert(fs.existsSync(a.file), '5 days old: body still cached');
+
+            // 60 hours old is "2 days" (whole days, rounded down)
+            replyBody = digestBody(generatedAgo(60 * HOUR));
+            a = makeAge();
+            await a.svc.getRssData();
+            assert(a.health.get('rss').lastError === 'digest is 2 days old', '60 hours old: "digest is 2 days old"');
+
+            // 12 hours old
+            replyBody = digestBody(generatedAgo(12 * HOUR));
+            a = makeAge();
+            await a.svc.getRssData();
+            assert(a.health.get('rss').state === 'ok', '12 hours old: ok');
+
+            // missing or unreadable generated, or one in the future
+            for (const generated of [undefined, 'x', null, 12345, generatedAgo(-5 * 24 * HOUR)]) {
+                replyBody = digestBody(generated);
+                a = makeAge();
+                await a.svc.getRssData();
+                assert(a.health.get('rss').state === 'ok', `generated ${JSON.stringify(generated)}: ok`);
+            }
+
+            // an old digest, then a new one: back to ok
+            replyBody = digestBody(generatedAgo(5 * 24 * HOUR));
+            a = makeAge({ cacheTimeout: 1 });
+            await a.svc.getRssData();
+            assert(a.health.get('rss').state === 'failing', 'old digest first: failing');
+            replyBody = digestBody(generatedAgo(2 * HOUR));
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            await a.svc.getRssData();
+            f = a.health.get('rss');
+            assert(f.state === 'ok' && f.failingSince === null && f.lastError === null, 'a new digest brings rss back to ok');
+
+            // the same old digest, fetched again and again: one failingSince, never ok, one alert
+            replyBody = digestBody(generatedAgo(5 * 24 * HOUR));
+            a = makeAge({ cacheTimeout: 1 });
+            const states = [];
+            const alert = new FeedAlertState({ thresholdMs: 2 * HOUR, minFailures: 3 });
+            let alerts = 0;
+            let clock = NOW;
+            const tick = (entry) => {
+                if (alert.evaluate(entry, clock).notify) alerts++;
+            };
+            a.health.onReport = (name, entry) => { states.push(entry.state); tick(entry); };
+            const sinceSeen = new Set();
+            for (let i = 0; i < 4; i++) {
+                await new Promise((resolve) => setTimeout(resolve, 5));
+                await a.svc.getRssData();
+                clock += 2 * HOUR;
+                a.health.now = () => clock;
+                sinceSeen.add(a.health.get('rss').failingSince);
+            }
+            assert(states.length === 4 && states.every(s => s === 'failing'), 'repeated fetches of an old digest never report ok');
+            assert(sinceSeen.size === 1, 'repeated fetches keep one failingSince');
+            assert(alerts === 1, `FeedAlertState sends one alert (sent ${alerts})`);
+
+            // a fresh cache hit on an old digest adds no failure
+            replyBody = digestBody(generatedAgo(5 * 24 * HOUR));
+            a = makeAge();
+            fs.writeFileSync(a.file, JSON.stringify(replyBody));
+            r = await a.svc.getRssData();
+            f = a.health.get('rss');
+            assert(r.source === 'cache' && f.failures === 0 && f.state === 'ok', 'fresh cache hit on an old digest: no failure');
+
+            // no digest address: still unconfigured, not failing
+            a = makeAge();
+            a.svc.digestUrl = '';
+            await a.svc.getRssData();
+            assert(a.health.get('rss').state === 'unconfigured', 'no URL: still unconfigured');
+        } finally {
+            ageServer.closeAllConnections();
+            await new Promise((resolve) => ageServer.close(resolve));
+        }
+    }
+
     console.log(`\n${testsPassed} passed, ${testsFailed} failed\n`);
     if (testsFailed > 0) process.exit(1);
 }

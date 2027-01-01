@@ -19,6 +19,9 @@ const { reporterFor } = require('./feed-health');
 
 const MAX_THEMES = 4;
 const MAX_ITEMS_PER_THEME = 3;
+// One missed 17:00 run is normal; a digest older than this means the job stopped.
+const MAX_DIGEST_AGE_MS = 48 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The reply when there is no digest address, or the fetch failed and no cache
@@ -45,6 +48,7 @@ class RssService {
         this.requestTimeout = options.requestTimeout || 10000;
         this.useFixtures = options.useFixtures || false;
         this.health = options.health || null; // FeedHealth (feed-health.js); none = report nothing
+        this.now = options.now || Date.now; // clock for the digest-age check (tests pass a fixed one)
 
         // The cache folder is created on first write (FeedCache.write), not here,
         // so constructing a service touches nothing on disk.
@@ -119,13 +123,39 @@ class RssService {
         };
     }
 
+    /**
+     * Whole days (at least 2) when the digest's `generated` is more than 48 h
+     * before now, else null. `generated` is local time without a zone, and the
+     * Mac and the Pi are both in Chicago. Missing, unreadable or future: not old.
+     */
+    digestAgeDays(generated) {
+        if (typeof generated !== 'string') return null;
+        const made = Date.parse(generated);
+        if (!Number.isFinite(made)) return null;
+        const age = this.now() - made;
+        return age > MAX_DIGEST_AGE_MS ? Math.floor(age / DAY_MS) : null;
+    }
+
     async getRssData() {
         if (!this.useFixtures) {
+            // A live fetch that works but returns a weeks-old digest is a broken
+            // feed (the Mac's job stopped, its web server did not). loadFeed only
+            // reports `ok`, so remember the fetched body's `generated` and turn
+            // that one report into a failure. Data and caching are untouched.
+            const reportTo = reporterFor(this.health, 'rss');
+            let fetchedGenerated = null;
             const { value, source } = await loadFeed({
                 cache: this.feedCache(),
-                fetch: () => this.fetchDigest(),
+                fetch: async () => {
+                    const body = await this.fetchDigest();
+                    fetchedGenerated = body && body.generated;
+                    return body;
+                },
                 parse: (raw) => this.parseDigest(raw),
-                report: reporterFor(this.health, 'rss'),
+                report: reportTo && ((/** @type {any} */ result) => {
+                    const days = result && result.outcome === 'ok' ? this.digestAgeDays(fetchedGenerated) : null;
+                    reportTo(days === null ? result : { outcome: 'failed', error: `digest is ${days} days old` });
+                }),
                 checkCached: (raw) => {
                     // A cache file without a themes array (an old `{}`) is not a digest.
                     if (raw === null || typeof raw !== 'object' || !Array.isArray(raw.themes)) {

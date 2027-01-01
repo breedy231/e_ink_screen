@@ -1258,7 +1258,7 @@ async function main() {
         assertEquals(e.color, 0xE67E22, 'orange');
         // The alert goes out at the first poll at or after 2 h: 13th failure.
         assertEquals(e.description,
-            `No good reply for **2h 0m** (13 tries). The server has had no good reply since it started, so the tile may show sample data.`,
+            `No good reply for **2h 0m** (13 tries). The server has had no good reply since it started.`,
             'description: never worked since start');
         assertEquals(e.fields.map((f) => f.name).join(','), 'Last error,Time', 'fields');
         assertEquals(e.fields[1].value, new Date(BASE + 120 * MIN).toLocaleString('en-US', { timeZone: config.TIMEZONE }), 'Time field is the Chicago time of the alert');
