@@ -25,9 +25,15 @@ const BEARER_VALUE = /\bBearer\s+[^\s"'&,;]+/gi;
 // its closing quote; any other up to a space, `&`, `,`, `;` or quote.
 const NAMED_VALUE = /((?:key|token|secret|password)["']?[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|["']?[^\s&,;"']+)/gi;
 
+// An absolute path under a folder the Pi or the Mac keeps files in. It does not
+// follow a letter, digit, `_`, `.` or `-` (so `/api/home/x` and `and/or` stay),
+// and ends at a space, quote, comma, semicolon, colon or `)`.
+const ABSOLUTE_PATH = /(?<![\p{L}\p{N}_.-])\/(?:home|Users|tmp|var|private|opt|usr)\/[^\s"',;:)]*/gu;
+
 /**
  * Only the message of an error, with every address (scheme://...) replaced by
- * `[url]` and every key-like value (`key=...`, `token: ...`, `Bearer ...`)
+ * `[url]`, every absolute file path reduced to `[path]/<file name>` and every
+ * key-like value (`key=...`, `token: ...`, `Bearer ...`)
  * replaced by `[hidden]`, cut to 200 characters. The result is shown on
  * /health and in Discord, and the calendar address and API keys are secrets.
  */
@@ -39,6 +45,7 @@ function safeErrorText(error) {
     return message
         .slice(0, MAX_SCAN_LENGTH)
         .replace(/\w+:\/\/\S+/g, '[url]')
+        .replace(ABSOLUTE_PATH, (path) => `[path]/${path.slice(path.lastIndexOf('/') + 1)}`)
         // Bearer first: otherwise `token: Bearer abc` would hide only `Bearer`.
         .replace(BEARER_VALUE, 'Bearer [hidden]')
         .replace(NAMED_VALUE, '$1[hidden]')
